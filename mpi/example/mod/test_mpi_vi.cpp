@@ -276,6 +276,12 @@ static RK_S32 create_vo(TEST_VI_CTX_S *ctx, RK_U32 u32Ch) {
     stLayerAttr.stImageSize.u32Width = 1920;
     stLayerAttr.stImageSize.u32Height = 1080;
 
+    s32Ret = RK_MPI_VO_BindLayer(VoLayer, VoDev, VO_LAYER_MODE_VIDEO);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%d\n", s32Ret);
+        return RK_FAILURE;
+    }
+
     s32Ret = RK_MPI_VO_GetPubAttr(VoDev, &VoPubAttr);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
@@ -298,13 +304,6 @@ static RK_S32 create_vo(TEST_VI_CTX_S *ctx, RK_U32 u32Ch) {
         RK_LOGE("RK_MPI_VO_SetLayerAttr failed,s32Ret:%d\n", s32Ret);
         return RK_FAILURE;
     }
-
-    s32Ret = RK_MPI_VO_BindLayer(VoLayer, VoDev, VO_LAYER_MODE_VIDEO);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%d\n", s32Ret);
-        return RK_FAILURE;
-    }
-
 
     s32Ret = RK_MPI_VO_EnableLayer(VoLayer);
     if (s32Ret != RK_SUCCESS) {
@@ -869,12 +868,12 @@ __FAILED:
     RK_MPI_VO_DisableChn(ctx->s32VoLayer, 0);
     RK_MPI_VO_DisableLayer(ctx->s32VoLayer);
     RK_MPI_VO_Disable(ctx->s32VoDev);
+    RK_MPI_VO_UnBindLayer(ctx->s32VoLayer, ctx->s32VoDev);
+    RK_MPI_VO_CloseFd();
 
     // 5. disable one chn
     s32Ret = RK_MPI_VI_DisableChn(ctx->pipeId, ctx->channelId);
     RK_LOGE("RK_MPI_VI_DisableChn %x", s32Ret);
-
-    RK_MPI_VO_DisableChn(ctx->s32VoLayer, 0);
 
     // 6.disable dev(will diabled all chn)
     s32Ret = RK_MPI_VI_DisableDev(ctx->devId);
@@ -1016,12 +1015,12 @@ __FAILED:
     RK_MPI_VO_DisableChn(ctx->s32VoLayer, 0);
     RK_MPI_VO_DisableLayer(ctx->s32VoLayer);
     RK_MPI_VO_Disable(ctx->s32VoDev);
+    RK_MPI_VO_UnBindLayer(ctx->s32VoLayer, ctx->s32VoDev);
+    RK_MPI_VO_CloseFd();
 
     // 5. disable one chn
     s32Ret = RK_MPI_VI_DisableChn(ctx->pipeId, ctx->channelId);
     RK_LOGE("RK_MPI_VI_DisableChn %x", s32Ret);
-
-    RK_MPI_VO_DisableChn(ctx->s32VoLayer, 0);
 
     // 6.disable dev(will diabled all chn)
     s32Ret = RK_MPI_VI_DisableDev(ctx->devId);

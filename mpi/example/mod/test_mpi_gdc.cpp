@@ -143,6 +143,12 @@ static RK_S32 create_vo(TEST_GDC_CTX_S *ctx, RK_U32 u32Ch) {
 
     memset(&VoPubAttr, 0, sizeof(VO_PUB_ATTR_S));
 
+    s32Ret = RK_MPI_VO_BindLayer(VoLayer, VoDev, VO_LAYER_MODE_VIDEO);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%d\n", s32Ret);
+        return RK_FAILURE;
+    }
+
     s32Ret = RK_MPI_VO_GetPubAttr(VoDev, &VoPubAttr);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
@@ -165,13 +171,6 @@ static RK_S32 create_vo(TEST_GDC_CTX_S *ctx, RK_U32 u32Ch) {
         RK_LOGE("RK_MPI_VO_SetLayerAttr failed,s32Ret:%d\n", s32Ret);
         return RK_FAILURE;
     }
-
-    s32Ret = RK_MPI_VO_BindLayer(VoLayer, VoDev, VO_LAYER_MODE_VIDEO);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%d\n", s32Ret);
-        return RK_FAILURE;
-    }
-
 
     s32Ret = RK_MPI_VO_EnableLayer(VoLayer);
     if (s32Ret != RK_SUCCESS) {
@@ -1403,6 +1402,8 @@ __FAILED:
     RK_MPI_VO_DisableLayer(RK35XX_VOP_LAYER_SMART_0);
     RK_MPI_VO_DisableLayer(RK35XX_VOP_LAYER_SMART_1);
     RK_MPI_VO_Disable(ctx->s32VoDev);
+    RK_MPI_VO_UnBindLayer(ctx->s32VoLayer, ctx->s32VoDev);
+    RK_MPI_VO_CloseFd();
 
     RK_LOGE("exit err:0x%x!", s32Ret);
     RK_MPI_GDC_StopJob(hHandle);

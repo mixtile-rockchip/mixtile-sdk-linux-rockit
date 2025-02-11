@@ -300,7 +300,7 @@ RK_S32 mpi_destory_vdec(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch) {
     } else {
         RK_MPI_VDEC_DestroyChn(s32Ch);
     }
-    
+
     return RK_SUCCESS;
 }
 
@@ -318,7 +318,7 @@ RK_S32 mpi_create_stream_mode(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch) {
 }
 
 RK_S32 mpi_create_frame_mode(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch) {
-    RK_S32 s32Ret = RK_SUCCESS;   
+    RK_S32 s32Ret = RK_SUCCESS;
 
     s32Ret = mpi_create_vdec(ctx, s32Ch, VIDEO_MODE_FRAME);
     if (s32Ret != RK_SUCCESS) {
@@ -443,7 +443,7 @@ static void* mpi_send_stream(void *pArgs) {
                 }
                 continue;
             } else
-               s32ReachEOS = 1; 
+               s32ReachEOS = 1;
         }
 
         memset(&pstMbExtConfig, 0, sizeof(MB_EXT_CONFIG_S));
@@ -516,6 +516,12 @@ static RK_S32 create_vo(RK_U32 ChCnt) {
     stLayerAttr.stImageSize.u32Width = 1920;
     stLayerAttr.stImageSize.u32Height = 1080;
 
+    s32Ret = RK_MPI_VO_BindLayer(VoLayer, VoDev, VO_LAYER_MODE_VIDEO);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%d\n", s32Ret);
+        return RK_FAILURE;
+    }
+
     s32Ret = RK_MPI_VO_GetPubAttr(VoDev, &VoPubAttr);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
@@ -538,13 +544,6 @@ static RK_S32 create_vo(RK_U32 ChCnt) {
         RK_LOGE("RK_MPI_VO_SetLayerAttr failed,s32Ret:%d\n", s32Ret);
         return RK_FAILURE;
     }
-
-    s32Ret = RK_MPI_VO_BindLayer(VoLayer, VoDev, VO_LAYER_MODE_VIDEO);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%d\n", s32Ret);
-        return RK_FAILURE;
-    }
-
 
     s32Ret = RK_MPI_VO_EnableLayer(VoLayer);
     if (s32Ret != RK_SUCCESS) {

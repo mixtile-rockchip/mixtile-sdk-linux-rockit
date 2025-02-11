@@ -128,6 +128,15 @@ static RK_S32 create_vo(VO_CFG_S *ctx) {
 
     memset(&VoPubAttr, 0, sizeof(VO_PUB_ATTR_S));
 
+    s32Ret = RK_MPI_VO_BindLayer(VoLayer, VoDev, VO_LAYER_MODE_GRAPHIC);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("vo [%d, %d, %d] RK_MPI_VO_BindLayer failed: %#x!",
+                VoDev, VoLayer, VoChn, s32Ret);
+        return s32Ret;
+    }
+    RK_LOGV("vo [%d, %d, %d] RK_MPI_VO_BindLayer already.",
+            VoDev, VoLayer, VoChn);
+
     s32Ret = RK_MPI_VO_GetPubAttr(VoDev, &VoPubAttr);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vo [%d, %d, %d] RK_MPI_VO_GetPubAttr failed: %#x!",
@@ -181,15 +190,6 @@ static RK_S32 create_vo(VO_CFG_S *ctx) {
     }
     RK_LOGV("vo [%d, %d, %d] RK_MPI_VO_GetLayerDispBufLen %d already.",
             VoDev, VoLayer, VoChn, u32DispBufLen);
-
-    s32Ret = RK_MPI_VO_BindLayer(VoLayer, VoDev, VO_LAYER_MODE_GRAPHIC);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("vo [%d, %d, %d] RK_MPI_VO_BindLayer failed: %#x!",
-                VoDev, VoLayer, VoChn, s32Ret);
-        return s32Ret;
-    }
-    RK_LOGV("vo [%d, %d, %d] RK_MPI_VO_BindLayer already.",
-            VoDev, VoLayer, VoChn);
 
     s32Ret = RK_MPI_VO_SetLayerAttr(VoLayer, &ctx->stVoLayerAttr);
     if (s32Ret != RK_SUCCESS) {
@@ -279,6 +279,17 @@ static RK_S32 destroy_vo(VO_CFG_S *ctx) {
     }
     RK_LOGV("vo [%d, %d, %d] RK_MPI_VO_Disable already.",
             VoDev, VoLayer, VoChn);
+
+    s32Ret = RK_MPI_VO_UnBindLayer(VoLayer, VoDev);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("vo [%d, %d, %d] RK_MPI_VO_UnBindLayer failed: %#x!",
+                VoDev, VoLayer, VoChn, s32Ret);
+        return s32Ret;
+    }
+    RK_LOGV("vo [%d, %d, %d] RK_MPI_VO_UnBindLayer already.",
+            VoDev, VoLayer, VoChn);
+
+    RK_MPI_VO_CloseFd();
 
     return s32Ret;
 }

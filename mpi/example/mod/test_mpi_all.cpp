@@ -132,7 +132,7 @@ RK_S32 mpi_create_vdec(TEST_ALL_CTX_S *ctx, RK_S32 s32Ch, VIDEO_MODE_E enMode) {
     if (ctx->s32ChnFd <= 0) {
         RK_LOGE("get fd chn %d failed %d", ctx->u32ChnIndex, ctx->s32ChnFd);
         return s32Ret;
-    }    
+    }
 
     s32Ret = RK_MPI_VDEC_StartRecvStream(ctx->u32ChnIndex);
     if (s32Ret != RK_SUCCESS) {
@@ -151,7 +151,7 @@ RK_S32 mpi_destory_vdec(TEST_ALL_CTX_S *ctx, RK_S32 s32Ch) {
     }
 
     RK_MPI_VDEC_DestroyChn(s32Ch);
-    
+
     return RK_SUCCESS;
 }
 
@@ -202,7 +202,7 @@ static void* mpi_send_stream(void *pArgs) {
         memset(data, 0, ctx->u32ReadSize);
         s32Size = fread(data, 1, ctx->u32ReadSize, fp);
         if (s32Size <= 0) {
-               s32ReachEOS = 1; 
+               s32ReachEOS = 1;
         }
 
         memset(&pstMbExtConfig, 0, sizeof(MB_EXT_CONFIG_S));
@@ -266,6 +266,18 @@ static RK_S32 create_vo(TEST_ALL_CTX_S *ctx) {
     stLayerAttr.stImageSize.u32Width = HDMI_W;
     stLayerAttr.stImageSize.u32Height = HDMI_H;
 
+    s32Ret = RK_MPI_VO_BindLayer(0, 0, VO_LAYER_MODE_VIDEO);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%x\n", s32Ret);
+        return RK_FAILURE;
+    }
+
+    s32Ret = RK_MPI_VO_BindLayer(1, 3, VO_LAYER_MODE_GRAPHIC);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%x\n", s32Ret);
+        return RK_FAILURE;
+    }
+
     s32Ret = RK_MPI_VO_GetPubAttr(0, &VoPubAttr);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
@@ -298,18 +310,6 @@ static RK_S32 create_vo(TEST_ALL_CTX_S *ctx) {
     s32Ret = RK_MPI_VO_Enable(3);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
-    }
-
-    s32Ret = RK_MPI_VO_BindLayer(0, 0, VO_LAYER_MODE_VIDEO);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%x\n", s32Ret);
-        return RK_FAILURE;
-    }
-
-    s32Ret = RK_MPI_VO_BindLayer(1, 3, VO_LAYER_MODE_GRAPHIC);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%x\n", s32Ret);
-        return RK_FAILURE;
     }
 
     s32Ret = RK_MPI_VO_SetLayerAttr(0, &stLayerAttr);
@@ -388,7 +388,14 @@ static RK_S32 destory_vo(void) {
         RK_LOGE("RK_MPI_VO_DisableLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-
+    s32Ret = RK_MPI_VO_Disable(0);
+    if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
+    }
+    s32Ret = RK_MPI_VO_Disable(3);
+    if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
+    }
     s32Ret = RK_MPI_VO_UnBindLayer(0, 0);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_UnBindLayer failed,s32Ret:%x\n", s32Ret);
@@ -400,14 +407,10 @@ static RK_S32 destory_vo(void) {
         RK_LOGE("RK_MPI_VO_UnBindLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-
-    s32Ret = RK_MPI_VO_Disable(0);
+    s32Ret = RK_MPI_VO_CloseFd();
     if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
-    }   
-    s32Ret = RK_MPI_VO_Disable(3);
-    if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
+        RK_LOGE("RK_MPI_VO_CloseFd failed,s32Ret:%x\n", s32Ret);
+        return RK_FAILURE;
     }
     return s32Ret;
 }
@@ -525,7 +528,7 @@ static RK_S32 destory_venc(void) {
     return RK_SUCCESS;
 }
 
-        
+
 
 static RK_S32 create_vpss(RK_S32 s32Grp, RK_S32 s32OutChnNum, TEST_ALL_CTX_S *ctx) {
     RK_S32 s32Ret = RK_SUCCESS;
@@ -632,7 +635,7 @@ RK_S32 unit_test_mpi_all(TEST_ALL_CTX_S *ctx) {
         RK_LOGE("create vo ch failed");
         return -1;
     }
-    
+
     //create vi 0, 0
     s32Ret = create_vi(ctx);
     if (s32Ret != RK_SUCCESS) {
@@ -994,7 +997,7 @@ int main(int argc, const char **argv) {
                    "set the entityName (required, default null;\n\t"
                    "rv1126 sensor:rkispp_m_bypass rkispp_scale0 rkispp_scale1 rkispp_scale2;\n\t"
                    "rv1126 hdmiin/bt1120/sensor:/dev/videox such as /dev/video19 /dev/video20;\n\t"
-                   "rk356x hdmiin/bt1120/sensor:/dev/videox such as /dev/video0 /dev/video1", NULL, 0, 0),     
+                   "rk356x hdmiin/bt1120/sensor:/dev/videox such as /dev/video0 /dev/video1", NULL, 0, 0),
         OPT_INTEGER('f', "format", &(ctx.enPixelFormat),
                   "set the format(default 0; 0:RK_FMT_YUV420SP 10:RK_FMT_YUV422_UYVY"
                    "131080:RK_FMT_RGB_BAYER_SBGGR_12BPP.....)", NULL, 0, 0),

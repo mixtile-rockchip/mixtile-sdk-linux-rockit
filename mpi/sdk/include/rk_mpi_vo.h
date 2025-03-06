@@ -154,6 +154,8 @@ RK_S32 RK_MPI_VO_GetLayerSpliceMode(VO_LAYER VoLayer, VO_SPLICE_MODE_E *enSplice
 RK_S32 RK_MPI_VO_SetLowDelayCh(VO_LAYER VoLayer, RK_U32 Chn);
 RK_S32 RK_MPI_VO_GetLowDelayCh(VO_LAYER VoLayer, RK_U32 *Chn);
 
+RK_S32 RK_MPI_VO_SetLayerDispRect(VO_LAYER VoLayer, RECT_S *pstRect);
+
 #ifdef __cplusplus
 #if __cplusplus
 }

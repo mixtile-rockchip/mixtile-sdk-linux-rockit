@@ -237,6 +237,7 @@ typedef struct rkVO_CHN_ATTR_S {
     MIRROR_E enMirror; /* RW, Mirror */
     ROTATION_E enRotation;    /* RW, rotation. */
     RK_U32 u32MaxChnQueue;    /* vo channel max queue length */
+    RK_U32 u32FadeInFrames;    /* vo fade in frames */
 } VO_CHN_ATTR_S;
 
 typedef struct rkVO_CHN_PARAM_S {

@@ -187,6 +187,7 @@ typedef enum rkVI_V4L2_CAPTURE_TYPE {
 typedef enum rkVI_MODTYPE_E {
     VI_DEV_PIPE_MODE = 1,  /* DEV_PIPE_MODE */
     VI_CHN_WRAP_MODE,      /* CHN_WRAP_MODE */
+    VI_EXT_CHN_MODE,       /* EXT_CHN_MODE */
     VI_BUTT
 } VI_MODTYPE_E;
 
@@ -217,12 +218,19 @@ typedef struct rkVI_MOD_CHN_WRAP_S {
     VI_CHN_WRAP_MODTYPE_E enChnWrapMode;    /* RW; chan wrap mode*/
 } VI_MOD_CHN_WRAP_S;
 
+/* the param of the ext chn */
+typedef struct rkVI_EXT_CHN_ASSIGN_S {
+    RK_UCHAR mirrorCmsc;                   /* RW; 0: enable for vi'extchn, 1:disable */
+    RK_UCHAR extChn[VI_MAX_EXT_CHN_NUM];   /* RW; 0: enable as vi'extChn, 1:disable */
+} VI_EXT_CHN_ASSIGN_S;
+
 /* the param of the mod */
 typedef struct rVI_MODPARAM_S {
     VI_MODTYPE_E enViModType;        /* RW; enViModType*/
     union {
         VI_MOD_DEV_PIPE_S  stDevPipeModParam;
         VI_MOD_CHN_WRAP_S  stChnWrapModParam;
+        VI_EXT_CHN_ASSIGN_S  stExtChnParam;
     };
 } VI_PARAM_MOD_S;
 
@@ -271,10 +279,11 @@ typedef struct rkVI_ISP_OPT_S {
     RK_U32                u32BufSize;         /* R;isp buf size */
     VI_V4L2_CAPTURE_TYPE  enCaptureType;      /* RW;isp capture type */
     VI_V4L2_MEMORY_TYPE   enMemoryType;       /* RW;isp buf memory type */
-    RK_CHAR               aEntityName[MAX_VI_ENTITY_NAME_LEN];       /* RW;isp capture entity name*/
+    RK_CHAR               aEntityName[32];    /* RW;isp capture entity name */
     RK_BOOL               bNoUseLibV4L2;      /* RW;is no use libv4l2 */
     SIZE_S                stMaxSize;          /* RW;isp output max resolution */
-    RECT_S                stWindow;           /* RW;isp output window*/
+    RECT_S                stWindow;           /* RW;isp output window */
+    RK_BOOL               bAttchFrmInfo;      /* RW;isp frm attach additional info */
 } VI_ISP_OPT_S;
 
 /* The attributes of channel */
@@ -434,6 +443,30 @@ typedef struct rkVI_SENSOR_SETTING {
     PIXEL_FORMAT_E enSensorFmt;           // RK_FMT_*
     VI_SENSOR_MODE_E enSensorMode;        // linear / hdr2x / hdr3x
 } VI_SENSOR_SETTING_S;
+
+typedef struct rkVI_FRAME_EXTRA_INFO {
+    RK_U64 u64TimeStamp;
+    RK_U32 u32Seq;
+    RK_U32 u32Hdr;
+    RK_U32 u32RollingShutterSkew;
+    /* linear or hdr short frame */
+    RK_U32 u32SensorExposureTime;
+    RK_U32 u32SensorAnalogGain;
+    RK_U32 u32SensorDigitalGain;
+    RK_U32 u32IspDigitalGain;
+    /* hdr mid-frame */
+    RK_U32 u32SensorExposureTime_m;
+    RK_U32 u32SensorAnalogGain_m;
+    RK_U32 u32SensorDigitalGain_m;
+    RK_U32 u32IspDigitalGain_m;
+    /* hdr long frame */
+    RK_U32 u32SensorExposureTime_l;
+    RK_U32 u32SensorAnalogGain_l;
+    RK_U32 u32SensorDigitalGain_l;
+    RK_U32 u32IspDigitalGain_l;
+    /* isp reg size: 0x6000 / 4 */
+    RK_U32 u32IspReg[6144];
+} VI_FRAME_EXTRA_INFO_S;
 
 #define RK_ERR_VI_INVALID_PARA        RK_DEF_ERR(RK_ID_VI, RK_ERR_LEVEL_ERROR, RK_ERR_ILLEGAL_PARAM)
 #define RK_ERR_VI_INVALID_DEVID       RK_DEF_ERR(RK_ID_VI, RK_ERR_LEVEL_ERROR, RK_ERR_INVALID_DEVID)

@@ -95,6 +95,7 @@ RK_S32 RK_MPI_VI_DevEnableLight (VI_DEV ViDev, int lightId, VI_LIGHT_CTL_PARAM_S
 RK_S32 RK_MPI_VI_DevEnableSinglelFrame(VI_DEV Videv, int frmNum);
 
 RK_S32 RK_MPI_VI_DevSelectSetting(VI_DEV ViDev, VI_SENSOR_SETTING_S *sensorSetting);
+RK_S32 RK_MPI_VI_GetChnFrameExtraInfo(VI_PIPE ViPipe, VI_CHN ViChn, VIDEO_FRAME_INFO_S *pstVideoFrame, VI_FRAME_EXTRA_INFO_S *pstFrameExtraInfo);
 #ifdef __cplusplus
 #if __cplusplus
 }

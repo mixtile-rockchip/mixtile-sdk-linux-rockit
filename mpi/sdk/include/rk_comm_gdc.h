@@ -32,6 +32,7 @@ extern "C" {
 #define FISHEYE_MAX_REGION_NUM     9
 #define FISHEYE_LMFCOEF_NUM        128
 #define GDC_PMFCOEF_NUM            9
+#define MAX_GDC_FILE_PATH_LEN      256
 
 typedef RK_S32      GDC_HANDLE;
 
@@ -153,6 +154,55 @@ typedef struct rkGDC_FISHEYE_POINT_QUERY_ATTR_S {
     FISHEYE_ATTR_S *pstFishEyeAttr;
     RK_U16          au16LMF[FISHEYE_LMFCOEF_NUM];
 } GDC_FISHEYE_POINT_QUERY_ATTR_S;
+
+typedef struct rkGDC_CHN_ATTR_S {
+    RK_U32            u32MaxInQueue;
+    RK_U32            u32MaxOutQueue;
+    RK_S32            s32SrcWidth;
+    RK_S32            s32SrcHeight;
+    RK_S32            s32DstWidth;
+    RK_S32            s32DstHeight;
+    PIXEL_FORMAT_E    enPixelFormat;
+    COMPRESS_MODE_E   enCompMode;
+    RK_CHAR           cfgFile[MAX_GDC_FILE_PATH_LEN];
+} GDC_CHN_ATTR_S;
+
+typedef struct rkGDC_SENSOR_INFO_S {
+    RK_S64      s64Timestamp;
+    RK_DOUBLE   dTemp;
+    RK_DOUBLE   dGyroData[3];
+    RK_DOUBLE   dAccData[3];
+} GDC_SENSOR_INFO_S;
+
+typedef struct rkGDC_VFAME_INFO_S {
+    RK_U64              u64ExtraPts;
+    RK_U32              u32RsSkew;
+    RK_U32              u32ExpTime;
+    RK_U32              u32Again;
+    RK_U32              u32Dgain;
+    RK_U32              u32Ispgain;
+    RK_DOUBLE           dIso;
+    MB_BLK              pMbBlk;
+    RK_U32              u32Width;
+    RK_U32              u32Height;
+    RK_U32              u32VirWidth;
+    RK_U32              u32VirHeight;
+    PIXEL_FORMAT_E      enPixelFormat;
+    COMPRESS_MODE_E     enCompressMode;
+    RK_U32              u32Seq;
+    RK_U64              u64PTS;
+} GDC_VFAME_INFO_S;
+
+typedef enum rkGDC_INFO_CB_RESULT {
+    GDC_INFO_CB_SUCCESS = RK_SUCCESS,
+    GDC_INFO_CB_CANCEL,
+    GDC_INFO_CB_ERROR,
+} GDC_INFO_CB_RESULT;
+
+typedef struct rkGDC_INFO_CB_S {
+    RK_S32 (*pfnSensorCB)(RK_VOID *pUsr, GDC_SENSOR_INFO_S *pInfo);
+    RK_S32 (*pfnVframeCB)(RK_VOID *pUsr, GDC_VFAME_INFO_S  *pInfo);
+} GDC_INFO_CB_S;
 
 #ifdef __cplusplus
 #if __cplusplus

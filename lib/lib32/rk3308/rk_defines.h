@@ -32,6 +32,7 @@ extern "C" {
 
 /* For VDEC */
 #define VDEC_MAX_CHN_NUM               1
+#define VDEC_DEFAULT_LIB               1
 
 /* For Region */
 #define RGN_MAX_HANDLE_NUM             128
@@ -94,6 +95,7 @@ extern "C" {
 /* For GDC */
 #define GDC_MAX_JOB_NUM                0
 #define GDC_MAX_TASK_NUM               0
+#define GDC_MAX_CHN_NUM                0
 
 /* For IVS */
 #define IVS_MAX_CHN_NUM                32

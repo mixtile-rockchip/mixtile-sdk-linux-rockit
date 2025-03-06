@@ -76,6 +76,11 @@ typedef struct rkIVS_MD_ATTR_S {
     RK_S32 s32ThresDustChng;
 } IVS_MD_ATTR_S;
 
+typedef enum rkIVS_DATA_FMT_E {
+    IVS_DATA_32X32,
+    IVS_DATA_64X16,
+} IVS_DATA_FMT_E;
+
 typedef struct rkIVS_MD_INFO_S {
     RK_U32 frameId;          /* 所在帧序号 */
     RK_U32 u32RectNum;
@@ -108,12 +113,18 @@ typedef struct rkIVS_OD_ATTR_S {
 typedef struct rkIVS_RESULT_S {
     IVS_MD_INFO_S stMdInfo;
     IVS_OD_INFO_S stOdInfo;
+    IVS_DATA_FMT_E enFmt;
 } IVS_RESULT_S;
 
 typedef struct rkIVS_RESULT_INFO_S {
     RK_S32 s32ResultNum;
     IVS_RESULT_S *pstResults;
 } IVS_RESULT_INFO_S;
+
+typedef struct rkIVS_COMBO_ATTR_S {
+    RK_BOOL bEnable;
+    RK_S32  s32ChnId;           /* RW; Range: [0, IVS_MAX_CHN_NUM); The src combo channel */
+} IVS_COMBO_ATTR_S;
 
 /*********************************************************************************************/
 /* invlalid channel ID */

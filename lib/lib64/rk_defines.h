@@ -32,6 +32,7 @@ extern "C" {
 
 /* For VDEC */
 #define VDEC_MAX_CHN_NUM               256
+#define VDEC_DEFAULT_LIB               2
 
 /* For Region */
 #define RGN_MAX_HANDLE_NUM             128
@@ -47,8 +48,8 @@ extern "C" {
 #define VI_MAX_PHY_PIPE_NUM            VI_MAX_DEV_NUM
 #define VI_MAX_VIR_PIPE_NUM            0
 #define VI_MAX_PIPE_NUM                (VI_MAX_PHY_PIPE_NUM + VI_MAX_VIR_PIPE_NUM)
-#define VI_MAX_PHY_CHN_NUM             4
-#define VI_MAX_EXT_CHN_NUM             0
+#define VI_MAX_PHY_CHN_NUM             3
+#define VI_MAX_EXT_CHN_NUM             4
 #define VI_MAX_CHN_NUM                 (VI_MAX_PHY_CHN_NUM + VI_MAX_EXT_CHN_NUM)
 #define VI_PIPE_SUB_STREAM_MAX         (3)  /* pipe max raw'data stream num */
 
@@ -94,6 +95,7 @@ extern "C" {
 /* For GDC */
 #define GDC_MAX_JOB_NUM                128
 #define GDC_MAX_TASK_NUM               200
+#define GDC_MAX_CHN_NUM                8
 
 /* For IVS */
 #define IVS_MAX_CHN_NUM                32

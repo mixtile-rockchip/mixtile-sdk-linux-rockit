@@ -302,6 +302,9 @@ typedef struct rkAI_VQE_MOD_ENABLE_S {
     RK_BOOL bEq;
     RK_BOOL bHowling;
     RK_BOOL bDoa;
+    RK_BOOL bAecDelay;
+    RK_BOOL bGscMethod;
+    RK_BOOL bWind;
     RK_BOOL bAinr;
 } AI_VQE_MOD_ENABLE_S;
 

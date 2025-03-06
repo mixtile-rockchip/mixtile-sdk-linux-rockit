@@ -40,6 +40,9 @@ RK_S32 RK_MPI_IVS_GetResults(IVS_CHN VdChn, IVS_RESULT_INFO_S *pstResults, RK_S3
 RK_S32 RK_MPI_IVS_GetResultsRaw(IVS_CHN VdChn, IVS_RESULT_INFO_S *pstResults, RK_S32 s32MilliSec);
 RK_S32 RK_MPI_IVS_ReleaseResults(IVS_CHN IvsChn, IVS_RESULT_INFO_S *pstResults);
 
+RK_S32 RK_MPI_IVS_SetComboAttr(IVS_CHN IvsChn, IVS_COMBO_ATTR_S *pstComboAttr);
+RK_S32 RK_MPI_IVS_GetComboAttr(IVS_CHN IvsChn, IVS_COMBO_ATTR_S *pstComboAttr);
+
 #ifdef __cplusplus
 #if __cplusplus
 }

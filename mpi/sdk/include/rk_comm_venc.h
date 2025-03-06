@@ -1002,6 +1002,7 @@ typedef struct rkVENC_H265_CU_DQP_S {
 
 typedef struct rkVENC_ANTI_RING_S {
     RK_U32 u32AntiRing; /* RW; Range:[0, 3] */
+    RK_U32 u32AntiRingI; /* RW; Range:[0, 3] */
 } VENC_ANTI_RING_S;
 
 typedef struct rkVENC_ANTI_LINE_S {

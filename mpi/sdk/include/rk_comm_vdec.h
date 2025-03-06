@@ -78,6 +78,12 @@ typedef struct rkVDEC_ATTR_VIDEO_S {
     RK_U32 u32TmvBufSize; /* RW; tmv buffer size(Byte) */
 } VDEC_ATTR_VIDEO_S;
 
+typedef enum rkVDEC_LIB_E {
+    VDEC_LIB_CODEC = 1,
+    VDEC_LIB_MPP,
+    VDEC_LIB_BUTT
+} VDEC_LIB_E;
+
 typedef struct rkVDEC_CHN_ATTR_S {
     VIDEO_MODE_E enMode;
     RK_CODEC_ID_E enType; /* RW; video type to be decoded   */
@@ -93,6 +99,9 @@ typedef struct rkVDEC_CHN_ATTR_S {
     union {
         VDEC_ATTR_VIDEO_S stVdecVideoAttr; /* structure with video ( h264/h265) */
     };
+    PIXEL_FORMAT_E enPixelFormat; /* RW; out put pixel format */
+    COMPRESS_MODE_E     enCompressMode;     /* RW; Compression mode of the output. */
+    VDEC_LIB_E enLib;
 } VDEC_CHN_ATTR_S;
 
 typedef struct rkVDEC_STREAM_S {

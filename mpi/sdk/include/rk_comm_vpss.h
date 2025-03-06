@@ -52,6 +52,8 @@ typedef struct rkVPSS_GRP_ATTR_S {
     FRAME_RATE_CTRL_S          stFrameRate;       /* Grp frame rate contrl. */
     COMPRESS_MODE_E            enCompressMode;    /* RW; Reference frame compress mode */
     RK_U32                     u32MaxQueue;       /* RW; Grp Max input queue length */
+    RK_BOOL                    bMirror;           /* RW; Mirror enable. only for hardware vpss */
+    VIDEO_PROC_DEV_TYPE_E      enVProcDev;
     RK_U32                     u32UseChnCnt;      /* Number of channels used, cannot be greater than VPSS_MAX_CHN_NUM */
     RK_U32                     u32ChnMap[VPSS_MAX_CHN_NUM];
 } VPSS_GRP_ATTR_S;
@@ -72,7 +74,7 @@ typedef struct rkVPSS_CHN_ATTR_S {
     DYNAMIC_RANGE_E     enDynamicRange;     /* RW; DynamicRange of target image. */
     COMPRESS_MODE_E     enCompressMode;     /* RW; Compression mode of the output. */
     FRAME_RATE_CTRL_S   stFrameRate;        /* Frame rate control info */
-    RK_BOOL             bMirror;            /* RW; Mirror enable. */
+    RK_BOOL             bMirror;            /* RW; Mirror enable, hardware vpss is invalid */
     RK_BOOL             bFlip;              /* RW; Flip enable. */
     RK_U32              u32Depth;           /* RW; Range: [0, 8]; User get list depth. */
     ASPECT_RATIO_S      stAspectRatio;      /* Aspect Ratio info. */

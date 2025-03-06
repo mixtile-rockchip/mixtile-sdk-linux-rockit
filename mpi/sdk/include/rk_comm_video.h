@@ -507,6 +507,8 @@ typedef struct rkVIDEO_FRAME_S {
 
     RK_U64              u64PrivateData;
     RK_U32              u32FrameFlag;     /* FRAME_FLAG_E, can be OR operation. */
+    MB_BLK              pMbBlk1;
+    MB_BLK              pMbBlk2;
 } VIDEO_FRAME_S;
 
 typedef struct rkVIDEO_FRAME_INFO_S {

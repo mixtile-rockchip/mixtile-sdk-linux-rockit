@@ -132,8 +132,9 @@ typedef enum rkEN_VOU_ERR_CODE_E {
 #define VO_INTF_DP                     (0x01L << 15)
 #define VO_INTF_DP1                    (0x01L << 16)
 #define VO_INTF_DEFAULT                (0x01L << 17)
+#define VO_INTF_CONNECTOR_ID           (0x01L << 18)
 
-#define VO_INTF_NUM                     18
+#define VO_INTF_NUM                     19
 
 typedef RK_U32 VO_INTF_TYPE_E;
 
@@ -286,6 +287,7 @@ typedef struct rkVO_PUB_ATTR_S {
     VO_INTF_TYPE_E enIntfType;  /* RW; Type of a VO interface */
     VO_INTF_SYNC_E enIntfSync;  /* RW; Type of a VO interface timing */
     VO_SYNC_INFO_S stSyncInfo;  /* RW; Information about VO interface timings */
+    RK_U32 u32ConnectorID[VO_MAX_CONNECTOR_ID_NUM];   /* RW; ID of a drm connector, need to be consecutive */
 } VO_PUB_ATTR_S;
 
 typedef struct rkVO_WBC_ATTR_S {

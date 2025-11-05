@@ -29,6 +29,7 @@ extern "C" {
 /* For VENC */
 #define VENC_MAX_CHN_NUM               64
 #define VENC_MAX_ROI_NUM               8
+#define VENC_MAX_JPEG_ROI_NUM          0
 
 /* For VDEC */
 #define VDEC_MAX_CHN_NUM               256
@@ -50,7 +51,8 @@ extern "C" {
 #define VI_MAX_PIPE_NUM                (VI_MAX_PHY_PIPE_NUM + VI_MAX_VIR_PIPE_NUM)
 #define VI_MAX_PHY_CHN_NUM             3
 #define VI_MAX_EXT_CHN_NUM             4
-#define VI_MAX_CHN_NUM                 (VI_MAX_PHY_CHN_NUM + VI_MAX_EXT_CHN_NUM)
+#define VI_MAX_VIR_CHN_NUM             0
+#define VI_MAX_CHN_NUM                 (VI_MAX_PHY_CHN_NUM + VI_MAX_EXT_CHN_NUM + VI_MAX_VIR_CHN_NUM)
 #define VI_PIPE_SUB_STREAM_MAX         (3)  /* pipe max raw'data stream num */
 
 /* For VO */
@@ -64,6 +66,7 @@ extern "C" {
 #define VO_MAX_BUF_NUM                 15
 #define VO_MAX_PRIORITY                7 /* max layer priority */
 #define VO_MAX_PHY_DEV_NUM             4 /* max physical dev num */
+#define VO_MAX_CONNECTOR_ID_NUM        4
 
 /* For AUDIO */
 #define AI_DEV_MAX_NUM                 8
@@ -73,6 +76,9 @@ extern "C" {
 #define AENC_MAX_CHN_NUM               32
 #define ADEC_MAX_CHN_NUM               32
 #define AF_MAX_CHN_NUM                 8
+#define AMIX_MAX_GRP_NUM               2
+#define AMIX_MAX_PIPE_NUM              8
+#define AMIX_MAX_CHN_NUM               2
 
 /* For VPSS */
 #define VPSS_MAX_GRP_NUM               256

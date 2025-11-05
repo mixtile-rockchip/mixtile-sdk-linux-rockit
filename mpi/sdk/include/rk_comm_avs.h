@@ -77,6 +77,8 @@ typedef enum rkAVS_MODE_E {
     AVS_MODE_NOBLEND_QR   = 3,
     AVS_MODE_NOBLEND_OVL  = 4,
     AVS_MODE_BLEND_DYN    = 5,
+    AVS_MODE_BLEND_JSON   = 6,
+    AVS_MODE_SYNC         = 7,
 
     AVS_MODE_BUTT
 } AVS_MODE_E;
@@ -177,6 +179,7 @@ typedef struct rkAVS_GRP_ATTR_S {
     RK_U64               u64BBoxPhyAddr[AVS_PIPE_NUM];  /* Physical address of bounding box data. */
     AVS_OUTPUT_ATTR_S    stOutAttr;                     /* Output attribute. */
     FRAME_RATE_CTRL_S    stFrameRate;                   /* Frame rate control info. */
+    const RK_CHAR       *jsonPath;                      /* json path. If it's valid, above parameters useless. */
 } AVS_GRP_ATTR_S;
 
 typedef struct rkAVS_CHN_ATTR_S {
@@ -187,6 +190,8 @@ typedef struct rkAVS_CHN_ATTR_S {
     RK_U32              u32Depth;           /* RW; Chn user list depth. */
     FRAME_RATE_CTRL_S   stFrameRate;        /* Frame rate control info. */
     RK_U32              u32FrameBufCnt;     /* RW; frame buffer cnt only used by MB_SOURCE_PRIVATE */
+    VIDEO_FORMAT_E      enVideoFormat;      /* RW; Video format. */
+    PIXEL_FORMAT_E      enPixelFormat;      /* RW; Pixel format. */
 } AVS_CHN_ATTR_S;
 
 typedef struct rkAVS_PIPE_ATTR_S {

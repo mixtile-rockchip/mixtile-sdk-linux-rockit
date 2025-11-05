@@ -156,6 +156,9 @@ RK_S32 RK_MPI_VO_GetLowDelayCh(VO_LAYER VoLayer, RK_U32 *Chn);
 
 RK_S32 RK_MPI_VO_SetLayerDispRect(VO_LAYER VoLayer, RECT_S *pstRect);
 
+RK_S32 RK_MPI_VO_RegComposerCallbackFunc(VO_LAYER VoLayer, RK_VO_VSYNC_CALLBACK_FUNC_S *pstCallbackFunc);
+RK_S32 RK_MPI_VO_UnRegComposerCallbackFunc(VO_LAYER VoLayer, RK_VO_VSYNC_CALLBACK_FUNC_S *pstCallbackFunc);
+
 #ifdef __cplusplus
 #if __cplusplus
 }

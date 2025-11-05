@@ -25,12 +25,15 @@ extern "C" {
 #define RK_DBG_DEBUG      5   /* debug-level messages                 */
 #define RK_DBG_VERBOSE    6   /* verbose                              */
 
+typedef void (*rk_log_callback)(const char*, int, const char*, va_list);
+
 typedef struct rkLOG_LEVEL_CONF_S {
     MOD_ID_E  enModId;
     RK_S32    s32Level;
     RK_S32    s32LogSize;
     RK_CHAR   *pLogPath;
     RK_CHAR   cModName[16];
+    rk_log_callback pfLogCallBack;
 } LOG_LEVEL_CONF_S;
 
 /******************************************************************************

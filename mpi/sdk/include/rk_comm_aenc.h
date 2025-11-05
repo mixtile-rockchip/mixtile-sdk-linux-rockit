@@ -32,6 +32,7 @@ typedef struct rkAENC_CHN_ATTR_S {
 
     AENC_ATTR_CODEC_S stCodecAttr;
     RK_U32            u32Depth;
+    RK_U32            u32InBufCount;
 } AENC_CHN_ATTR_S;
 
 typedef struct rkAENC_ENCODER_S {

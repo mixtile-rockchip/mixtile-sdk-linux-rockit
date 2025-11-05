@@ -26,6 +26,8 @@ extern "C" {
 #define MAX_VI_ENTITY_NAME_LEN 32
 #define MAX_VI_BIND_PIPE_NUM   16
 
+#define VI_VIR_PIPE_ID                (VI_MAX_PHY_PIPE_NUM + VI_MAX_VIR_PIPE_NUM - 1) /* virtual pipe id */
+
 typedef RK_S32 (*PREAIISP_CALLBACK)(RK_VOID *pUserData, RK_VOID *pPrivateData);
 
 /* interface mode of video input */
@@ -220,8 +222,8 @@ typedef struct rkVI_MOD_CHN_WRAP_S {
 
 /* the param of the ext chn */
 typedef struct rkVI_EXT_CHN_ASSIGN_S {
-    RK_UCHAR mirrorCmsc;                   /* RW; 0: enable for vi'extchn, 1:disable */
-    RK_UCHAR extChn[VI_MAX_EXT_CHN_NUM];   /* RW; 0: enable as vi'extChn, 1:disable */
+    RK_UCHAR mirrorCmsc;                   /* RW; mirror_cmsc_en 1:miiror_cmsc sel to offline mode, 0:sel to online mode */
+    RK_UCHAR extChn[VI_MAX_EXT_CHN_NUM];   /* RW; ch_en 1:channel sel to offline mode, 0:sel to online mode */
 } VI_EXT_CHN_ASSIGN_S;
 
 /* the param of the mod */

@@ -40,6 +40,8 @@ extern "C" {
 #define VPSS_CHN3                    3
 #define VPSS_INVALID_CHN             -1
 
+#define REGION_LUMA_MAX 64
+
 typedef struct rkVPSS_MOD_PARAM_S {
     MB_SOURCE_E enVpssMBSource;
 } VPSS_MOD_PARAM_S;
@@ -51,7 +53,7 @@ typedef struct rkVPSS_GRP_ATTR_S {
     DYNAMIC_RANGE_E            enDynamicRange;    /* RW; DynamicRange of source image. */
     FRAME_RATE_CTRL_S          stFrameRate;       /* Grp frame rate contrl. */
     COMPRESS_MODE_E            enCompressMode;    /* RW; Reference frame compress mode */
-    RK_U32                     u32MaxQueue;       /* RW; Grp Max input queue length */
+    RK_U32                     u32MaxQueue;       /* RW; Max input queue length */
     RK_BOOL                    bMirror;           /* RW; Mirror enable. only for hardware vpss */
     VIDEO_PROC_DEV_TYPE_E      enVProcDev;
     RK_U32                     u32UseChnCnt;      /* Number of channels used, cannot be greater than VPSS_MAX_CHN_NUM */
@@ -79,6 +81,9 @@ typedef struct rkVPSS_CHN_ATTR_S {
     RK_U32              u32Depth;           /* RW; Range: [0, 8]; User get list depth. */
     ASPECT_RATIO_S      stAspectRatio;      /* Aspect Ratio info. */
     RK_U32              u32FrameBufCnt;     /* RW; frame buffer cnt only used by MB_SOURCE_PRIVATE */
+    SIZE_S              stMaxSize;          /* RW; chn output max resolution */
+    POINT_S             stPoint;            /* RW; output point*/
+    ROTATION_E          enRotation;
 } VPSS_CHN_ATTR_S;
 
 typedef enum rkVPSS_CROP_COORDINATE_E {
@@ -96,6 +101,11 @@ typedef struct rkVPSS_ROTATION_EX_ATTR_S {
     RK_BOOL       bEnable;                      /* Whether ROTATE_EX_S is enbale */
     ROTATION_EX_S stRotationEx;                 /* Rotate Attribute */
 } VPSS_ROTATION_EX_ATTR_S;
+
+typedef struct rkVPSS_CHN_BUF_WRAP_S {
+    RK_BOOL bEnable;
+    RK_U32  u32BufLine;             /* RW; Range: [128, H]; Chn buffer allocated by line. */
+} VPSS_CHN_BUF_WRAP_S;
 
 #ifdef __cplusplus
 #if __cplusplus

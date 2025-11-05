@@ -56,6 +56,9 @@ RK_S32 RK_MPI_GDC_GetFrame(RK_S32 s32ChnId, VIDEO_FRAME_INFO_S *pstFrame, RK_S32
 RK_S32 RK_MPI_GDC_ReleaseFrame(RK_S32 s32ChnId, const VIDEO_FRAME_INFO_S *pstFrame);
 RK_S32 RK_MPI_GDC_GetFd(RK_S32 s32ChnId);
 RK_S32 RK_MPI_GDC_Register_InfoCB(RK_S32 s32ChnId, RK_VOID *pUsr, const GDC_INFO_CB_S *pstCB);
+RK_S32 RK_MPI_GDC_GetUpdateAttr(RK_S32 s32ChnId, GDC_UPDATE_ATTR_S *pstAttr);
+RK_S32 RK_MPI_GDC_Update(RK_S32 s32ChnId, const GDC_UPDATE_ATTR_S *pstAttr);
+RK_S32 RK_MPI_GDC_GetAttrFromFile(GDC_UPDATE_ATTR_S *pstAttr, const char *pFile);
 
 #ifdef __cplusplus
 #if __cplusplus

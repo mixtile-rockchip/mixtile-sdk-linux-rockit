@@ -17,7 +17,7 @@ extern "C" {
 typedef RK_U32 RGN_HANDLE;
 
 #define RGN_CLUT_NUM                   256
-#define RGN_MAX_BUF_NUM                2
+#define RGN_MAX_BUF_NUM                20
 #define RGN_COLOR_LUT_NUM              2
 
 #define RGN_MIN_WIDTH                  16
@@ -163,6 +163,7 @@ typedef enum rkMOSAIC_BLK_SIZE_E {
     MOSAIC_BLK_SIZE_16,       /*block size 16*16 of MOSAIC*/
     MOSAIC_BLK_SIZE_32,       /*block size 32*32 of MOSAIC*/
     MOSAIC_BLK_SIZE_64,       /*block size 64*64 of MOSAIC*/
+    MOSAIC_BLK_SIZE_128,      /*block size 128*128 of MOSAIC, only for rv1126b*/
     MOSAIC_BLK_SIZE_BUTT
 } MOSAIC_BLK_SIZE_E;
 

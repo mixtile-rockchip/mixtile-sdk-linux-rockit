@@ -36,6 +36,9 @@ typedef RK_S32 AO_CHN;
 typedef RK_S32 AENC_CHN;
 typedef RK_S32 ADEC_CHN;
 typedef RK_S32 AF_CHN;
+typedef RK_S32 AMIX_GRP;
+typedef RK_S32 AMIX_PIPE;
+typedef RK_S32 AMIX_CHN;
 typedef RK_S32 AUDIO_DEV;
 typedef RK_S32 VI_DEV;
 typedef RK_S32 VI_PIPE;
@@ -115,6 +118,8 @@ typedef enum rkMOD_ID_E {
     RK_ID_DIS     = 23,
     RK_ID_SWCAC   = 24,
     RK_ID_AIISP   = 25,
+    RK_ID_APP     = 26,
+    RK_ID_AMIX    = 27,
 
     RK_ID_BUTT,
 } MOD_ID_E;
@@ -152,6 +157,8 @@ typedef struct rkMPP_CHN_S {
 #define RK_MOD_DIS       "dis"
 #define RK_MOD_SWCAC     "cac"
 #define RK_MOD_AIISP     "aiisp"
+#define RK_MOD_APP       "app"
+#define RK_MOD_AMIX      "amix"
 
 typedef enum rkCODEC_ID_E {
      RK_VIDEO_ID_Unused,             /**< Value when coding is N/A */

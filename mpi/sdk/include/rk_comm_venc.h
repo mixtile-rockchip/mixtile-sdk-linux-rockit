@@ -176,6 +176,7 @@ typedef struct rkVENC_STREAM_INFO_H264_S {
     RK_U32                 u32StartQp;                  /* R; the start Qp of encoded frames*/
     RK_U32                 u32MeanQp;                   /* R; the mean Qp of encoded frames*/
     RK_BOOL                bPSkip;
+    RK_U32                 u32RuntimeBitrate;
 } VENC_STREAM_INFO_H264_S;
 
 /* Defines the features of an H.265 stream */
@@ -196,6 +197,7 @@ typedef struct rkVENC_STREAM_INFO_H265_S {
     RK_U32                 u32StartQp;                  /* R; the start Qp of encoded frames*/
     RK_U32                 u32MeanQp;                   /* R; the mean Qp of encoded frames*/
     RK_BOOL                bPSkip;
+    RK_U32                 u32RuntimeBitrate;
 } VENC_STREAM_INFO_H265_S;
 
 /* the sse info */
@@ -623,6 +625,18 @@ typedef struct rkVENC_ROI_ATTR_EX_S {
     RECT_S  stRect[3];                    /* RW;Region of an ROI*/
 }VENC_ROI_ATTR_EX_S;
 
+typedef struct rkVENC_JPEG_ROI_ATTR_S {
+    /* RW; Range:[0, 15]; Index of an ROI. The system supports indexes ranging from 0 to 15 */
+    RK_U32  u32Index;
+    RECT_S  stRect;                       /* RW; Region of an ROI*/
+    /* RW; Range:[0, 1]; Whether to enable this ROI */
+    RK_BOOL bRoiEnable;
+    RK_U32  u32RoiLevel;                  /* RW; Range:[0, 63]; Quality level of an ROI */
+    /* RW; Range:[0, 1]; Whether to enable non ROI */
+    RK_BOOL bNonRoiEnable;
+    RK_U32  u32NonRoiLevel;            /* RW; Range:[0, 63]; Quality level of a non-ROI */
+} VENC_JPEG_ROI_ATTR_S;
+
 /* the param of the roibg frame rate */
 typedef struct rkVENC_ROIBG_FRAME_RATE_S {
     /* RW; Range:[-1, 2147483647];Source frame rate of a non-ROI,can not be configured 0*/
@@ -706,6 +720,8 @@ typedef struct rkVENC_H265_SAO_S {
     RK_U32  slice_sao_chroma_flag;
     /*RW; Range:[0,7]*/
     RK_U32  slice_sao_bit_ratio;
+    RK_U32  u32SaoStrengthI;
+    RK_U32  u32SaoStrengthP;
 } VENC_H265_SAO_S;
 
 /* venc mode type */
@@ -803,11 +819,16 @@ typedef struct rkUSER_RC_INFO_S {
     VENC_FRAME_TYPE_E enFrameType;/* RW; Encoding frame type of the current frame */
 } USER_RC_INFO_S;
 
+typedef struct rkUSER_NPU_INFO_S {
+    RK_BOOL bNpuValid;
+    void *ptr;
+} USER_NPU_INFO_S;
 
 /* the information of the user frame*/
 typedef struct rkUSER_FRAME_INFO_S {
     VIDEO_FRAME_INFO_S stUserFrame;
     USER_RC_INFO_S     stUserRcInfo;
+    USER_NPU_INFO_S    stUserNpuInfo;
 } USER_FRAME_INFO_S;
 
 /* the config of the sse*/
@@ -1040,6 +1061,51 @@ typedef struct rkVENC_LIGHT_CHANGE_S {
 typedef struct rkVENC_ANTI_FLICK_S {
     RK_U32 u32AntiFlick; /* RW; Range:[0, 3] */
 } VENC_ANTI_FLICK_S;
+
+typedef struct rkVENC_SVC_PARAM_S {
+    RK_U32 u32FrmMaxPQp;   // RW; Range:[u32FrmMinPQp, 51];max qp for p frame;default : 41
+    RK_U32 u32FrmMinPQp;   // RW; Range:[0, u32FrmMaxPQp];min qp for p frame;default : 15
+    RK_U32 u32FrmMaxIQp;   // RW; Range:[u32FrmMinIQp, 51];max qp for i frame;default : 43
+    RK_U32 u32FrmMinIQp;   // RW; Range:[0, u32FrmMaxIQp];min qp for i frame;default : 15
+} VENC_SVC_PARAM_S;
+
+typedef struct rkVENC_SVC3_PARAM_S {
+    RK_U32 u32BgFrmMinQp;  // RW; Range:[0, 51];min qp for background frame
+    RK_U32 u32BgFrmMaxQp;  // RW; Range:[0, 51];max qp for background frame
+    RK_U32 u32FgFrmMinQp;  // RW; Range:[0, 51];min qp for foreground frame
+    RK_U32 u32FgFrmMaxQp;  // RW; Range:[0, 51];max qp for foreground frame
+    RK_U32 u32BmapMinIQp;  // RW; Range:[0, 51];min qp for i frame qpmap
+    RK_U32 u32BmapMaxIQp;  // RW; Range:[0, 51];max qp for i frame qpmap
+    RK_U32 u32BmapMinPQp;  // RW; Range:[0, 51];min qp for p frame qpmap
+    RK_U32 u32BmapMaxPQp;  // RW; Range:[0, 51];max qp for p frame qpmap
+    RK_S32 s32BgDeltaIQp;  // RW; Range:[-32, 32];delta qp for background i frame
+    RK_S32 s32BgDeltaPQp;  // RW; Range:[-32, 32];delta qp for background p frame
+    RK_S32 s32FgDeltaIQp;  // RW; Range:[-32, 32];delta qp for foreground i frame
+    RK_S32 s32FgDeltaPQp;  // RW; Range:[-32, 32];delta qp for foreground p frame
+    RK_S32 s32FgArea;      // RW; Range:[-1, 99];foreground area
+} VENC_SVC3_PARAM_S;
+
+typedef enum rkVENC_SUPER_ENCODE_MODE {
+    SUPER_ENCODE_BALANCE = 1,
+    SUPER_ENCODE_QUALITY_FIRST,
+    SUPER_ENCODE_BITRATE_FIRST,
+    SUPER_ENCODE_EXTERNAL,
+    SUPER_ENCODE_BUTT
+} VENC_SUPER_ENCODE_MODE;
+
+#define VENC_MAX_OBJ_NUM 128
+
+typedef struct rkVENC_OBJ_DETECT_INFO_S {
+    RECT_S stRect;
+    RK_U32 u32Level;
+    RK_U32 u32Res[7];
+} VENC_OBJ_DETECT_INFO_S;
+
+typedef struct rkVENC_OBJ_DETECT_S {
+    RK_U32 u32FrameId;
+    RK_U32 u32ObjNum;
+    VENC_OBJ_DETECT_INFO_S stObjInfo[VENC_MAX_OBJ_NUM];
+} VENC_OBJ_DETECT_S;
 
 #ifdef __cplusplus
 #if __cplusplus

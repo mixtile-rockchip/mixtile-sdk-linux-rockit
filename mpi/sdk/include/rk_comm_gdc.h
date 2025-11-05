@@ -14,6 +14,7 @@ extern "C" {
 #include "rk_common.h"
 #include "rk_errno.h"
 #include "rk_comm_video.h"
+#include "rk_comm_dis.h"
 
 /* failure caused by malloc buffer */
 #define RK_GDC_SUCCESS             RK_SUCCESS
@@ -155,16 +156,80 @@ typedef struct rkGDC_FISHEYE_POINT_QUERY_ATTR_S {
     RK_U16          au16LMF[FISHEYE_LMFCOEF_NUM];
 } GDC_FISHEYE_POINT_QUERY_ATTR_S;
 
+typedef enum rkGDC_CHN_MODE_E  {
+    GDC_CHN_MODE_EIS,
+    GDC_CHN_MODE_FEC,
+    GDC_CHN_MODE_DIS,
+} GDC_CHN_MODE_E;
+
+typedef enum rkGDC_FEC_MODE_E  {
+    GDC_FEC_UPDATE_MESH_ONLINE,                      	// generate lut online
+    GDC_FEC_UPDATE_MESH_FROM_FILE,          			// external file import mesh
+    GDC_FEC_UPDATE_MESH_FROM_BUFFER,
+    GDC_FEC_UPDATE_MESH_ONLINE_FROM_INI,
+} GDC_FEC_MODE_E;
+
+typedef enum rkGDC_FEC_CORRECT_DIRECTION {
+    GDC_FEC_CORRECT_DIRECTION_X = 0x1,
+    GDC_FEC_CORRECT_DIRECTION_Y,
+    GDC_FEC_CORRECT_DIRECTION_XY
+} GDC_FEC_CORRECT_DIRECTION;
+
+typedef enum rkGDC_FEC_CORRECT_STYLE {
+    GDC_FEC_KEEP_ASPECT_RATIO_REDUCE_FOV = 0x1,
+    GDC_FEC_COMPRES_IMAGE_KEEP_FOV,
+} GDC_FEC_CORRECT_STYLE;
+
+typedef struct rkGDC_FEC_BG_ATTR_S {
+    RK_S32 s32BgY;
+    RK_S32 s32BgU;
+    RK_S32 s32BgV;
+} GDC_FEC_BG_ATTR_S;
+
+typedef struct rkGDC_FEC_ATTR_S {
+    GDC_FEC_MODE_E enFecMode;
+    RK_S32         s32InFourcc;
+    RK_S32         s32OutFourcc;
+    RK_DOUBLE      dLightCenter[2];
+    RK_DOUBLE      dCoeff[4];
+    GDC_FEC_CORRECT_DIRECTION   enDirection;
+    GDC_FEC_CORRECT_STYLE       enStyle;
+    RK_S32         s32CorrectLevel;
+    RK_CHAR        mesh0[64];
+    RK_CHAR        mesh1[64];
+    RK_CHAR        mesh2[64];
+    RK_CHAR        mesh3[64];
+    RK_S32         s32BorderMode;
+    RK_S32         s32CrossBufMode;
+    GDC_FEC_BG_ATTR_S stBgVal;
+    RK_CHAR        aIniFile[128];
+} GDC_FEC_ATTR_S;
+
+typedef struct rkGDC_EIS_ATTR_S {
+    RK_S32            s32DevNo;
+} GDC_EIS_ATTR_S;
+
+typedef struct rkGDC_DIS_ATTR_S {
+    DIS_CONFIG_S      stCfg;
+    DIS_ATTR_S        stAttr;
+} GDC_DIS_ATTR_S;
+
 typedef struct rkGDC_CHN_ATTR_S {
     RK_U32            u32MaxInQueue;
     RK_U32            u32MaxOutQueue;
-    RK_S32            s32SrcWidth;
-    RK_S32            s32SrcHeight;
     RK_S32            s32DstWidth;
     RK_S32            s32DstHeight;
-    PIXEL_FORMAT_E    enPixelFormat;
-    COMPRESS_MODE_E   enCompMode;
     RK_CHAR           cfgFile[MAX_GDC_FILE_PATH_LEN];
+    RK_S32            s32Depth;
+    GDC_CHN_MODE_E    enMode;
+    PIXEL_FORMAT_E    enDstPixelFormat;
+    COMPRESS_MODE_E   enDstCompMode;
+    union {
+        GDC_FEC_ATTR_S  stFecAttr;
+        GDC_EIS_ATTR_S  stEisAttr;
+        GDC_DIS_ATTR_S  stDisAttr;
+    };
+    VIDEO_FORMAT_E    enDstVideoFormat;
 } GDC_CHN_ATTR_S;
 
 typedef struct rkGDC_SENSOR_INFO_S {
@@ -198,6 +263,44 @@ typedef enum rkGDC_INFO_CB_RESULT {
     GDC_INFO_CB_CANCEL,
     GDC_INFO_CB_ERROR,
 } GDC_INFO_CB_RESULT;
+
+typedef struct rkGDC_FEC_UPDATE_MESH_FILE_INFO_S {
+    RK_CHAR        aMeshPath[256];
+} GDC_FEC_UPDATE_MESH_FILE_INFO_S;
+
+typedef struct rkGDC_FEC_UPDATE_MESH_BUFFER_INFO_S {
+    RK_S32         s32DmaFd;
+    RK_VOID       *pVirAddr;
+    RK_U64         u64Size;
+    RK_BOOL        bNeedCopy;
+} GDC_FEC_UPDATE_MESH_BUFFER_INFO_S;
+
+typedef struct rkGDC_FEC_UPDATE_MESH_ONLINE_INFO_S {
+    RK_DOUBLE      dLightCenter[2];
+    RK_DOUBLE      dCoeff[4];
+    GDC_FEC_CORRECT_DIRECTION   enDirection;
+    GDC_FEC_CORRECT_STYLE       enStyle;
+    RK_S32         s32CorrectLevel;
+    RK_S32         s32CalibWidth;
+    RK_S32         s32CalibHeight;
+    RK_S32         s32CalibLevelMaxLimit;
+} GDC_FEC_UPDATE_MESH_ONLINE_INFO_S;
+
+typedef struct rkGDC_FEC_UPDATE_ATTR_S {
+    GDC_FEC_MODE_E enFecMode;
+    union {
+        GDC_FEC_UPDATE_MESH_ONLINE_INFO_S stOnlineCfg;
+        GDC_FEC_UPDATE_MESH_FILE_INFO_S   stFileCfg;
+        GDC_FEC_UPDATE_MESH_BUFFER_INFO_S stBufCfg;
+    };
+} GDC_FEC_UPDATE_ATTR_S;
+
+typedef struct rkGDC_UPDATE_ATTR_S {
+    GDC_CHN_MODE_E  enMode;
+    union {
+        GDC_FEC_UPDATE_ATTR_S  stFecAttr;
+    };
+} GDC_UPDATE_ATTR_S;
 
 typedef struct rkGDC_INFO_CB_S {
     RK_S32 (*pfnSensorCB)(RK_VOID *pUsr, GDC_SENSOR_INFO_S *pInfo);

@@ -220,6 +220,7 @@ typedef enum rkVIDEO_FORMAT_E {
     VIDEO_FORMAT_LINEAR = 0,       /* nature video line */
     VIDEO_FORMAT_TILE_64x16,       /* tile cell: 64pixel x 16line */
     VIDEO_FORMAT_TILE_16x8,        /* tile cell: 16pixel x 8line */
+    VIDEO_FORMAT_TILE_4x4,         /* tile cell: 4pixel x 4line */
     VIDEO_FORMAT_LINEAR_DISCRETE,  /* The data bits are aligned in bytes */
     VIDEO_FORMAT_BUTT
 } VIDEO_FORMAT_E;
@@ -461,6 +462,7 @@ typedef enum rkCOLOR_GAMUT_E {
     COLOR_GAMUT_BT709,
     COLOR_GAMUT_BT2020,
     COLOR_GAMUT_USER,
+    COLOR_GAMUT_UNSPECIFIED,
     COLOR_GAMUT_BUTT
 } COLOR_GAMUT_E;
 
@@ -487,6 +489,13 @@ typedef enum rkDATA_BITWIDTH_E {
     DATA_BITWIDTH_BUTT
 } DATA_BITWIDTH_E;
 
+typedef enum rkQUANT_RANGE_E {
+    QUANT_RANGE_FULL_RANGE = 0,
+    QUANT_RANGE_LIMIT_RANGE,
+    QUANT_RANGE_UNSPECIFIED,
+    QUANT_RANGE_BUTT
+} QUANT_RANGE_E;
+
 typedef struct rkVIDEO_FRAME_S {
     MB_BLK              pMbBlk;
     RK_U32              u32Width;
@@ -499,6 +508,7 @@ typedef struct rkVIDEO_FRAME_S {
     COMPRESS_MODE_E     enCompressMode;
     DYNAMIC_RANGE_E     enDynamicRange;
     COLOR_GAMUT_E       enColorGamut;
+    QUANT_RANGE_E       enQuantRange;
 
     RK_VOID            *pVirAddr[RK_MAX_COLOR_COMPONENT];
 

@@ -14,6 +14,9 @@ extern "C" {
 #endif
 #endif /* __cplusplus */
 
+#include <stdarg.h>
+
+RK_S32 RK_MPI_VENC_SetLogCb(void (*logCb)(void *ctx, int level, const char *tag, const char *fmt, const char *func, va_list args));
 RK_S32 RK_MPI_VENC_SetModParam(const VENC_PARAM_MOD_S *pstModParam);
 RK_S32 RK_MPI_VENC_GetModParam(VENC_PARAM_MOD_S *pstModParam);
 RK_S32 RK_MPI_VENC_CreateChn(VENC_CHN VeChn, const VENC_CHN_ATTR_S *pstAttr);
@@ -21,10 +24,13 @@ RK_S32 RK_MPI_VENC_DestroyChn(VENC_CHN VeChn);
 RK_S32 RK_MPI_VENC_ResetChn(VENC_CHN VeChn);
 RK_S32 RK_MPI_VENC_SetSceneMode(VENC_CHN VeChn, const VENC_SCENE_MODE_E enSceneMode);
 RK_S32 RK_MPI_VENC_GetSceneMode(VENC_CHN VeChn, VENC_SCENE_MODE_E *penSceneMode);
+RK_S32 RK_MPI_VENC_SetSpeed(VENC_CHN VeChn, const RK_U32 u32Speed);
+RK_S32 RK_MPI_VENC_GetSpeed(VENC_CHN VeChn, RK_U32 *pu32Speed);
+RK_S32 RK_MPI_VENC_SetInstBitrateLevel(VENC_CHN VeChn, const RK_U32 u32Level);
+RK_S32 RK_MPI_VENC_GetInstBitrateLevel(VENC_CHN VeChn, RK_U32 *pu32Level);
 RK_S32 RK_MPI_VENC_StartRecvFrame(VENC_CHN VeChn, const VENC_RECV_PIC_PARAM_S *pstRecvParam);
 RK_S32 RK_MPI_VENC_StopRecvFrame(VENC_CHN VeChn);
 RK_S32 RK_MPI_VENC_QueryStatus(VENC_CHN VeChn, VENC_CHN_STATUS_S *pstStatus);
-RK_S32 RK_MPI_VENC_EnableSvc(VENC_CHN VeChn, RK_BOOL bEnable);
 RK_S32 RK_MPI_VENC_EnableMotionDeblur(VENC_CHN VeChn, RK_BOOL bEnable);
 RK_S32 RK_MPI_VENC_EnableMotionStaticSwitch(VENC_CHN VeChn, RK_BOOL bEnable);
 RK_S32 RK_MPI_VENC_EnableTmvp(VENC_CHN VeChn, RK_BOOL bEnable);
@@ -41,6 +47,7 @@ RK_S32 RK_MPI_VENC_ThumbnailBind(VENC_CHN VeChn, VENC_CHN VeChnTb);
 RK_S32 RK_MPI_VENC_ThumbnailRequest(VENC_CHN VeChn);
 RK_S32 RK_MPI_VENC_SetChnParam(VENC_CHN VeChn, const VENC_CHN_PARAM_S *pstChnParam);
 RK_S32 RK_MPI_VENC_GetChnParam(VENC_CHN VeChn, VENC_CHN_PARAM_S *pstChnParam);
+RK_S32 RK_MPI_VENC_SendObjDetect(VENC_CHN VeChn, const VENC_OBJ_DETECT_S *pstObjDetect);
 RK_S32 RK_MPI_VENC_SendFrame(VENC_CHN VeChn, const VIDEO_FRAME_INFO_S *pstFrame, RK_S32 s32MilliSec);
 RK_S32 RK_MPI_VENC_SendFrameEx(VENC_CHN VeChn, const USER_FRAME_INFO_S *pstFrame, RK_S32 s32MilliSec);
 RK_S32 RK_MPI_VENC_GetStream(VENC_CHN VeChn, VENC_STREAM_S *pstStream, RK_S32 s32MilliSec);
@@ -49,6 +56,8 @@ RK_S32 RK_MPI_VENC_RequestIDR(VENC_CHN VeChn, RK_BOOL bInstant);
 RK_S32 RK_MPI_VENC_RequestPskip(VENC_CHN VeChn, RK_S32 s32Num, RK_S32 s32Interval);
 RK_S32 RK_MPI_VENC_SetRoiAttr(VENC_CHN VeChn, const VENC_ROI_ATTR_S *pstRoiAttr);
 RK_S32 RK_MPI_VENC_GetRoiAttr(VENC_CHN VeChn, RK_U32 u32Index, VENC_ROI_ATTR_S *pstRoiAttr);
+RK_S32 RK_MPI_VENC_SetJpegRoiAttr(VENC_CHN VeChn, const VENC_JPEG_ROI_ATTR_S *pstJpegRoiAttr);
+RK_S32 RK_MPI_VENC_GetJpegRoiAttr(VENC_CHN VeChn, RK_U32 u32Index, VENC_JPEG_ROI_ATTR_S *pstJpegRoiAttr);
 RK_S32 RK_MPI_VENC_SetRcParam(VENC_CHN VeChn, const VENC_RC_PARAM_S *pstRcParam);
 RK_S32 RK_MPI_VENC_GetRcParam(VENC_CHN VeChn, VENC_RC_PARAM_S *pstRcParam);
 RK_S32 RK_MPI_VENC_SetRcParam2(VENC_CHN VeChn, const VENC_RC_PARAM2_S *pstRcParam2);
@@ -100,6 +109,13 @@ RK_S32 RK_MPI_VENC_SetLightChange(VENC_CHN VeChn, const VENC_LIGHT_CHANGE_S *pst
 RK_S32 RK_MPI_VENC_GetLightChange(VENC_CHN VeChn, VENC_LIGHT_CHANGE_S *pstLightChange);
 RK_S32 RK_MPI_VENC_SetAntiFlick(VENC_CHN VeChn, const VENC_ANTI_FLICK_S *pstAntiFlick);
 RK_S32 RK_MPI_VENC_GetAntiFlick(VENC_CHN VeChn, VENC_ANTI_FLICK_S *pstAntiFlick);
+RK_S32 RK_MPI_VENC_SetSvc3Param(VENC_CHN VeChn, const VENC_SVC3_PARAM_S *pstSvc3Param);
+RK_S32 RK_MPI_VENC_GetSvc3Param(VENC_CHN VeChn, VENC_SVC3_PARAM_S *pstSvc3Param);
+RK_S32 RK_MPI_VENC_EnableSvc(VENC_CHN VeChn, RK_BOOL bEnable);
+RK_S32 RK_MPI_VENC_SetSvcParam(VENC_CHN VeChn, const VENC_SVC_PARAM_S *pstSvcParam);
+RK_S32 RK_MPI_VENC_GetSvcParam(VENC_CHN VeChn, VENC_SVC_PARAM_S *pstSvcParam);
+RK_S32 RK_MPI_VENC_EnableSvc3(VENC_CHN VeChn, RK_BOOL bEnable, VENC_SUPER_ENCODE_MODE s32Mode, const char *model, void (*cb)(RK_U32 seq, void *result));
+RK_S32 RK_MPI_VENC_EnableSvc4(VENC_CHN VeChn, RK_BOOL bEnable);
 
 // H264
 RK_S32 RK_MPI_VENC_SetH264IntraPred(VENC_CHN VeChn, const VENC_H264_INTRA_PRED_S *pstH264IntraPred);

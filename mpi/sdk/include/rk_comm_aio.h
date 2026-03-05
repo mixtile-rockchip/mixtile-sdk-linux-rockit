@@ -491,6 +491,7 @@ typedef struct rkAI_VQE_RESULT_S {
     RK_S32                s32WakeupMode;      /* 0: none; 1: oneshot; 2: wakeup+command; 3: oneshot and wakeup+command */
     RK_S32                s32WakeupCmdID;
     RK_FLOAT              s32WakeupCmdScore;
+    RK_S32                s32VqeDoaAngle;
 } AI_VQE_RESULT_S;
 
 typedef struct rkAI_SED_CONFIG_S {

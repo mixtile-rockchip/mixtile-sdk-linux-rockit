@@ -122,6 +122,12 @@ typedef enum rkVI_V4L2_MEMORY_TYPE {
     VI_V4L2_MEMORY_TYPE_DMABUF           = 4,
 } VI_V4L2_MEMORY_TYPE;
 
+typedef enum _rkVI_CHN_SCL_ALGO {
+    VI_CHN_SCL_LINEAR_ALGO = 1,
+    VI_CHN_SCL_AVS_ALGO    = 2,
+    VI_CHN_SCL_BUTT
+} VI_CHN_SCL_ALGO_E;
+
 /* The attributes of a VI device */
 typedef struct rkVI_DEV_ATTR_S {
     /* RW;Interface mode */

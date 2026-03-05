@@ -30,6 +30,9 @@ extern "C" {
 #define VENC_MAX_CHN_NUM               64
 #define VENC_MAX_ROI_NUM               8
 #define VENC_MAX_JPEG_ROI_NUM          0
+#define VENC_MIN_CROP_WIDTH            64
+#define VENC_MIN_CROP_HEIGHT           64
+#define VENC_MIN_YUV420SP_ALIGN        8
 
 /* For VDEC */
 #define VDEC_MAX_CHN_NUM               1

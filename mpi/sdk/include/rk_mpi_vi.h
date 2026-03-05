@@ -27,6 +27,7 @@ RK_S32 RK_MPI_VI_GetDevIsEnable(VI_DEV ViDev);
 RK_S32 RK_MPI_VI_QueryDevStatus(VI_DEV Videv, VI_DEV_STATUS_S *pstDevStatus);
 RK_S32 RK_MPI_VI_GetDevFrame(VI_DEV Videv, VIDEO_FRAME_INFO_S *pstVideoFrame, RK_S32 s32MilliSec);
 RK_S32 RK_MPI_VI_ReleaseDevFrame(VI_DEV Videv, VIDEO_FRAME_INFO_S *pstVideoFrame);
+RK_S32 RK_MPI_VI_CtrlRawStream(VI_DEV ViDev, RK_BOOL bCtrlRawStream);
 
 RK_S32 RK_MPI_VI_StartPipe(VI_PIPE ViPipe);
 RK_S32 RK_MPI_VI_StopPipe(VI_PIPE ViPipe);
@@ -96,6 +97,11 @@ RK_S32 RK_MPI_VI_DevEnableSinglelFrame(VI_DEV Videv, int frmNum);
 
 RK_S32 RK_MPI_VI_DevSelectSetting(VI_DEV ViDev, VI_SENSOR_SETTING_S *sensorSetting);
 RK_S32 RK_MPI_VI_GetChnFrameExtraInfo(VI_PIPE ViPipe, VI_CHN ViChn, VIDEO_FRAME_INFO_S *pstVideoFrame, VI_FRAME_EXTRA_INFO_S *pstFrameExtraInfo);
+
+/* get chn scale mode, just for vi extend channel, 0: bilinear, 1: avs */
+RK_S32 RK_MPI_VI_GetChnSclMode(VI_PIPE ViPipe, VI_CHN ViChn, VI_CHN_SCL_ALGO_E *sclMode);
+/* set chn scale mode, just for vi extend channel, 0: bilinear, 1: avs */
+RK_S32 RK_MPI_VI_SetChnSclMode(VI_PIPE ViPipe, VI_CHN ViChn, VI_CHN_SCL_ALGO_E sclMode);
 
 #ifdef __cplusplus
 #if __cplusplus

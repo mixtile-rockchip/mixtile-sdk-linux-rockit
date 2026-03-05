@@ -160,6 +160,8 @@ typedef enum rkGDC_CHN_MODE_E  {
     GDC_CHN_MODE_EIS,
     GDC_CHN_MODE_FEC,
     GDC_CHN_MODE_DIS,
+    GDC_CHN_MODE_IDC,
+    GDC_CHN_MODE_BUTT
 } GDC_CHN_MODE_E;
 
 typedef enum rkGDC_FEC_MODE_E  {
@@ -185,6 +187,44 @@ typedef struct rkGDC_FEC_BG_ATTR_S {
     RK_S32 s32BgU;
     RK_S32 s32BgV;
 } GDC_FEC_BG_ATTR_S;
+
+typedef enum rkGDC_IDC_LUT_MODE_E {
+    GDC_IDC_LUT_DEFAULT_MODE = 0,
+    GDC_IDC_LUT_MANUAL_MODE  = 1,
+    GDC_IDC_LUT_AUTO_MODE    = 2
+} GDC_IDC_LUT_MODE_E;
+
+typedef enum rkGDC_IDC_LUT_OP_E {
+    GDC_IDC_LUT_OP_0 = 0,
+    GDC_IDC_LUT_OP_1 = 1,
+    GDC_IDC_LUT_OP_2 = 2,
+    GDC_IDC_LUT_OP_3 = 3
+} GDC_IDC_LUT_OP_E;
+
+typedef struct rkGDC_IDC_LUT_OP_ATTR_S {
+    GDC_IDC_LUT_OP_E   enOp;
+    RK_U32             u32LocalSize[2];
+} GDC_IDC_LUT_OP_ATTR_S;
+
+typedef enum rkGDC_IDC_MESH_TYPE_E {
+    GDC_IDC_MESH_TYPE_COMMON = 0,
+    GDC_IDC_MESH_TYPE_MERGED = 1,
+    GDC_IDC_MESH_TYPE_FEC    = 2
+} GDC_IDC_MESH_TYPE_E;
+
+typedef struct rkGDC_IDC_MESH_S {
+    RK_U64               u64Id;
+    RK_U32               u32StepX;
+    RK_U32               u32StepY;
+    RK_U32               u32Width;
+    RK_U32               u32Height;
+    RK_U32               u32Stride;
+    RK_U32               u32HgtStride;
+    GDC_IDC_MESH_TYPE_E  enMeshType;
+    RK_S32               s32Fd[4];
+    RK_VOID             *pVirAddr[4];
+    RK_VOID             *pPhyAddr[4];
+} GDC_IDC_MESH_S;
 
 typedef struct rkGDC_FEC_ATTR_S {
     GDC_FEC_MODE_E enFecMode;
@@ -214,6 +254,14 @@ typedef struct rkGDC_DIS_ATTR_S {
     DIS_ATTR_S        stAttr;
 } GDC_DIS_ATTR_S;
 
+typedef struct rkGDC_IDC_ATTR_S {
+    RK_U32                  u32Affinity;
+    RK_CHAR                 aOpenclLibPath[256];
+    GDC_IDC_LUT_MODE_E      enMode;
+    GDC_IDC_LUT_OP_ATTR_S   stOpAttr;
+    GDC_IDC_MESH_S          stMesh;
+} GDC_IDC_ATTR_S;
+
 typedef struct rkGDC_CHN_ATTR_S {
     RK_U32            u32MaxInQueue;
     RK_U32            u32MaxOutQueue;
@@ -228,6 +276,7 @@ typedef struct rkGDC_CHN_ATTR_S {
         GDC_FEC_ATTR_S  stFecAttr;
         GDC_EIS_ATTR_S  stEisAttr;
         GDC_DIS_ATTR_S  stDisAttr;
+        GDC_IDC_ATTR_S  stIdcAttr;
     };
     VIDEO_FORMAT_E    enDstVideoFormat;
 } GDC_CHN_ATTR_S;
@@ -295,10 +344,15 @@ typedef struct rkGDC_FEC_UPDATE_ATTR_S {
     };
 } GDC_FEC_UPDATE_ATTR_S;
 
+typedef struct rkGDC_IDC_UPDATE_ATTR_S {
+    GDC_IDC_MESH_S          stMesh;
+} GDC_IDC_UPDATE_ATTR_S;
+
 typedef struct rkGDC_UPDATE_ATTR_S {
     GDC_CHN_MODE_E  enMode;
     union {
         GDC_FEC_UPDATE_ATTR_S  stFecAttr;
+        GDC_IDC_UPDATE_ATTR_S  stIdcAttr;
     };
 } GDC_UPDATE_ATTR_S;
 

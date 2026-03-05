@@ -145,6 +145,12 @@ typedef enum rkPIXEL_FORMAT_E {
     RK_FMT_YUV444P,                                    /* YYYY... UUUU... VVVV     */
     RK_FMT_YUV422_YVYU,                                /* YVYUYVYU...              */
     RK_FMT_YUV422_VYUY,                                /* VYUYVYUY...              */
+    RK_FMT_YUV400SP_4BIT,                              /* YYYY 4BIT...             */
+    RK_FMT_YUV400SP_6BIT,                              /* YYYY 6BIT...             */
+    RK_FMT_YUV400SP_10BIT,                             /* YYYY 10BIT...            */
+    RK_FMT_YUV400SP_12BIT,                             /* YYYY 12BIT...            */
+    RK_FMT_YUV400SP_14BIT,                             /* YYYY 14BIT...            */
+    RK_FMT_YUV400SP_16BIT,                             /* YYYY 16BIT...            */
     RK_FMT_YUV_BUTT,
 
     RK_FMT_RGB565          = RK_VIDEO_FMT_RGB,         /* 16-bit RGB               */
@@ -190,6 +196,10 @@ typedef enum rkPIXEL_FORMAT_E {
     RK_FMT_RGB_BAYER_SGBRG_12BPP,                      /* 12-bit raw               */
     RK_FMT_RGB_BAYER_SGRBG_12BPP,                      /* 12-bit raw               */
     RK_FMT_RGB_BAYER_SRGGB_12BPP,                      /* 12-bit raw               */
+    RK_FMT_RGB_BAYER_SBGGR_14BPP,                      /* 14-bit raw               */
+    RK_FMT_RGB_BAYER_SGBRG_14BPP,                      /* 14-bit raw               */
+    RK_FMT_RGB_BAYER_SGRBG_14BPP,                      /* 14-bit raw               */
+    RK_FMT_RGB_BAYER_SRGGB_14BPP,                      /* 14-bit raw               */
     RK_FMT_RGB_BAYER_SBGGR_16BPP,                      /* 16-bit raw               */
     RK_FMT_RGB_BAYER_SGBRG_16BPP,                      /* 16-bit raw               */
     RK_FMT_RGB_BAYER_SGRBG_16BPP,                      /* 16-bit raw               */
@@ -521,6 +531,28 @@ typedef struct rkVIDEO_FRAME_S {
     MB_BLK              pMbBlk2;
 } VIDEO_FRAME_S;
 
+typedef struct rkVIDEO_FRAME_EXTRA_INFO {
+    RK_U64 u64TimeStamp;
+    RK_U32 u32Seq;
+    RK_U32 u32Hdr;
+    RK_U32 u32RollingShutterSkew;
+    /* linear or hdr short frame */
+    RK_U32 u32SensorExposureTime;
+    RK_U32 u32SensorAnalogGain;
+    RK_U32 u32SensorDigitalGain;
+    RK_U32 u32IspDigitalGain;
+    /* hdr mid-frame */
+    RK_U32 u32SensorExposureTime_m;
+    RK_U32 u32SensorAnalogGain_m;
+    RK_U32 u32SensorDigitalGain_m;
+    RK_U32 u32IspDigitalGain_m;
+    /* hdr long frame */
+    RK_U32 u32SensorExposureTime_l;
+    RK_U32 u32SensorAnalogGain_l;
+    RK_U32 u32SensorDigitalGain_l;
+    RK_U32 u32IspDigitalGain_l;
+} VIDEO_FRAME_EXTRA_INFO_S;
+
 typedef struct rkVIDEO_FRAME_INFO_S {
     VIDEO_FRAME_S stVFrame;
 } VIDEO_FRAME_INFO_S;
@@ -680,6 +712,14 @@ typedef struct rkFRAME_INTERRUPT_ATTR_S {
     FRAME_INTERRUPT_TYPE_E enIntType;
     RK_U32 u32EarlyLine;
 } FRAME_INTERRUPT_ATTR_S;
+
+typedef enum rkINTERP_TYPE_E {
+    RK_INTERP_DEFAULT = 0,
+    RK_INTERP_NEAREST,
+    RK_INTERP_LINEAR,
+    RK_INTERP_AVERAGE,
+    RK_INTERP_BICUBIC,
+} RK_INTERP_TYPE_E;
 
 #ifdef __cplusplus
 #if __cplusplus

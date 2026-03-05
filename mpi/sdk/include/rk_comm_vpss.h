@@ -84,6 +84,7 @@ typedef struct rkVPSS_CHN_ATTR_S {
     SIZE_S              stMaxSize;          /* RW; chn output max resolution */
     POINT_S             stPoint;            /* RW; output point*/
     ROTATION_E          enRotation;
+    RK_INTERP_TYPE_E    enInterpType;       /* RW; Interpolation type */
 } VPSS_CHN_ATTR_S;
 
 typedef enum rkVPSS_CROP_COORDINATE_E {

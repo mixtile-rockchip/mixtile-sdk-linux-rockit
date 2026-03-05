@@ -30,6 +30,9 @@ extern "C" {
 #define VENC_MAX_CHN_NUM               64
 #define VENC_MAX_ROI_NUM               8
 #define VENC_MAX_JPEG_ROI_NUM          0
+#define VENC_MIN_CROP_WIDTH            64
+#define VENC_MIN_CROP_HEIGHT           64
+#define VENC_MIN_YUV420SP_ALIGN        8
 
 /* For VDEC */
 #define VDEC_MAX_CHN_NUM               256
@@ -108,7 +111,7 @@ extern "C" {
 
 /* For AVS */
 #define AVS_MAX_GRP_NUM                32
-#define AVS_PIPE_NUM                   8
+#define AVS_PIPE_NUM                   9
 #define AVS_MAX_CHN_NUM                2
 #define AVS_MAX_IN_WIDTH               16383
 #define AVS_MAX_IN_HEIGHT              16383

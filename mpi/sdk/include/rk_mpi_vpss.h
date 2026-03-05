@@ -74,8 +74,10 @@ RK_S32 RK_MPI_VPSS_SetChnRotationEx(VPSS_GRP VpssGrp, VPSS_CHN VpssChn,
 RK_S32 RK_MPI_VPSS_GetChnRotationEx(VPSS_GRP VpssGrp, VPSS_CHN VpssChn,
             VPSS_ROTATION_EX_ATTR_S* pstRotationExAttr);
 
-RK_S32 RK_MPI_VPSS_GetChnFrame(
-            VPSS_GRP VpssGrp, VPSS_CHN VpssChn, VIDEO_FRAME_INFO_S *pstVideoFrame, RK_S32 s32MilliSec);
+RK_S32 RK_MPI_VPSS_GetChnFrame(VPSS_GRP VpssGrp, VPSS_CHN VpssChn,
+            VIDEO_FRAME_INFO_S *pstVideoFrame, RK_S32 s32MilliSec);
+RK_S32 RK_MPI_VPSS_GetChnFrameExtraInfo(VPSS_GRP VpssGrp, VPSS_CHN VpssChn,
+            VIDEO_FRAME_INFO_S *pstVideoFrame, VIDEO_FRAME_EXTRA_INFO_S *pstFrameExtraInfo, RK_S32 s32MilliSec);
 RK_S32 RK_MPI_VPSS_ReleaseChnFrame(VPSS_GRP VpssGrp, VPSS_CHN VpssChn, const VIDEO_FRAME_INFO_S *pstVideoFrame);
 
 RK_S32 RK_MPI_VPSS_GetRegionLuma(VPSS_GRP VpssGrp, VPSS_CHN VpssChn, const VIDEO_REGION_INFO_S *pstRegionInfo,

@@ -296,6 +296,7 @@ typedef struct rkVO_WBC_ATTR_S {
     RK_U32 u32FrameRate; /* RW; frame rate control */
     DYNAMIC_RANGE_E enDynamicRange; /* RW; Write back dynamic range type */
     COMPRESS_MODE_E enCompressMode; /* RW; Write back Compressing mode   */
+    ROTATION_E enRotation;          /* RW, Write back rotation. */
 } VO_WBC_ATTR_S;
 
 typedef enum rkVO_WBC_MODE_E {
@@ -574,6 +575,11 @@ typedef enum rkVO_VIR_LAYER_NAME_E {
     VO_LAYER_VIRTUAL3,
 } VO_VIR_LAYER_NAME_E;
 
+typedef enum rkVO_LAYER_CLEAN_MODE_E {
+    VO_LAYER_CLEAN_MODE_STOP = 0,
+    VO_LAYER_CLEAN_MODE_ONCE,
+    VO_LAYER_CLEAN_MODE_CONTINUOUS
+} VO_LAYER_CLEAN_MODE_E;
 #ifdef __cplusplus
 #if __cplusplus
 }

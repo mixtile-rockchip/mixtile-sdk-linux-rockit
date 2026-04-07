@@ -13,15 +13,13 @@ set(RK_TEST_COMMON_SRC
     test_comm_sys.cpp
     test_comm_rgn.cpp
     test_comm_venc.cpp
+    test_comm_vi.cpp
     test_comm_vpss.cpp
-    test_comm_vdec.cpp
     test_comm_vo.cpp
     test_comm_ao.cpp
     test_comm_tde.cpp
     test_comm_vgs.cpp
-    test_comm_app_vdec.cpp
     test_comm_app_vo.cpp
-    tmedia/test_comm_tmd.cpp
 )
 
 add_library(${RT_TEST_COMM_STATIC} STATIC ${RK_TEST_COMMON_SRC} ${RK_TEST_MOD_SRC})

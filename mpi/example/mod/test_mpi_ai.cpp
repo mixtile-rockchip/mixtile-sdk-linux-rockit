@@ -21,7 +21,12 @@
 #include <cstdlib>
 #include <unistd.h>
 #include <pthread.h>
+#include <signal.h>
+#ifndef HAVE_C_COMPILER
 #include <sys/poll.h>
+#else
+#include "rk_osal.h"
+#endif
 #include "rk_defines.h"
 #include "rk_debug.h"
 #include "rk_mpi_ai.h"
@@ -68,11 +73,24 @@ typedef struct _rkMpiAICtx {
     RK_S32      s32BcdCount;
     RK_S32      s32BuzCount;
     RK_S32      s32GbsCount;
+    RK_S32      s32AiCount;
     RK_S32      s32VqeGapMs;
     RK_S32      s32VqeEnable;
+    RK_S32      s32VqeResult;
     RK_S32      s32DumpAlgo;
+    const char *pBcdModelPath;
     const char *pVqeCfgPath;
+    RK_S32      s32DevQueLen;
+    RK_S32      s32SedQueLen;
+    RK_S32      s32FdGetEnable;
+    RK_S32      s32GetStatus;
+    RK_S32      s32ReloadEnable;
 } TEST_AI_CTX_S;
+
+static void sigterm_handler(int sig) {
+    RK_PRINT("Catched SIGINT %d\n", sig);
+    gAiExit = RK_TRUE;
+}
 
 static AUDIO_SOUND_MODE_E ai_find_sound_mode(RK_S32 ch) {
     AUDIO_SOUND_MODE_E channel = AUDIO_SOUND_MODE_BUTT;
@@ -84,8 +102,7 @@ static AUDIO_SOUND_MODE_E ai_find_sound_mode(RK_S32 ch) {
         channel = AUDIO_SOUND_MODE_STEREO;
         break;
       default:
-        RK_LOGE("channel = %d not support", ch);
-        return AUDIO_SOUND_MODE_BUTT;
+        channel = (AUDIO_SOUND_MODE_E)ch;
     }
 
     return channel;
@@ -102,6 +119,9 @@ static AUDIO_BIT_WIDTH_E ai_find_bit_width(RK_S32 bit) {
         break;
       case 24:
         bitWidth = AUDIO_BIT_WIDTH_24;
+        break;
+      case 32:
+        bitWidth = AUDIO_BIT_WIDTH_32;
         break;
       default:
         RK_LOGE("bitwidth(%d) not support", bit);
@@ -137,6 +157,7 @@ RK_S32 test_open_device_ai(TEST_AI_CTX_S *ctx) {
 
     AIO_ATTR_S aiAttr;
     RK_S32 result;
+    RK_S32 chnNum = 0;
     memset(&aiAttr, 0, sizeof(AIO_ATTR_S));
 
     if (ctx->chCardName) {
@@ -146,21 +167,52 @@ RK_S32 test_open_device_ai(TEST_AI_CTX_S *ctx) {
 
     aiAttr.soundCard.channels = ctx->s32DeviceChannel;
     aiAttr.soundCard.sampleRate = ctx->s32DeviceSampleRate;
-    aiAttr.soundCard.bitWidth = AUDIO_BIT_WIDTH_16;
-
     AUDIO_BIT_WIDTH_E bitWidth = ai_find_bit_width(ctx->s32BitWidth);
     if (bitWidth == AUDIO_BIT_WIDTH_BUTT) {
         goto __FAILED;
     }
+
+
+    if (ctx->s32ChnNum > AI_MAX_CHN_NUM) {
+        RK_LOGE("error: s32ChnNum(%d) > max chn count(%d)",
+                 ctx->s32ChnNum, AI_MAX_CHN_NUM);
+        goto __FAILED;
+    }
+
+    aiAttr.soundCard.bitWidth = bitWidth;
     aiAttr.enBitwidth = bitWidth;
     aiAttr.enSamplerate = (AUDIO_SAMPLE_RATE_E)ctx->s32SampleRate;
     soundMode = ai_find_sound_mode(ctx->s32Channel);
-    if (soundMode == AUDIO_SOUND_MODE_BUTT) {
-        goto __FAILED;
-    }
     aiAttr.enSoundmode = soundMode;
     aiAttr.u32FrmNum = ctx->s32FrameNumber;
     aiAttr.u32PtNumPerFrm = ctx->s32FrameLength;
+    for (int i = 0; i < ctx->s32ChnNum; i++) {
+        aiAttr.u8MapOutChns[i] = ctx->s32DeviceChannel;
+        for (int j = 0; j < ctx->s32DeviceChannel; j++)
+            aiAttr.u8MapChns[i][j] = j;
+    }
+
+    if (ctx->s32ChnNum == 1) {
+        for (int i = 0; i < AI_MAX_CHN_NUM; i++) {
+            if (aiAttr.u8MapOutChns[i] > 0 &&
+                aiAttr.u8MapOutChns[i] == ctx->s32DeviceChannel) {
+                for (int j = 0; j < ctx->s32DeviceChannel; j++) {
+                    if (aiAttr.u8MapChns[i][j] != j) {
+                        chnNum = 0;
+                        break;
+                    }
+
+                    if (j == ctx->s32DeviceChannel - 1)
+                        chnNum++;
+                }
+            }
+        }
+
+        if (chnNum > 1)
+            aiAttr.bMultichnFlag = RK_TRUE;
+    } else {
+        aiAttr.bMultichnFlag = RK_TRUE;
+    }
 
     if (!ctx->s32DataReadEnable)
         aiAttr.u32EXFlag = 0;
@@ -168,21 +220,28 @@ RK_S32 test_open_device_ai(TEST_AI_CTX_S *ctx) {
         aiAttr.u32EXFlag = 1;
 
     aiAttr.u32ChnCnt = 2;
+    aiAttr.s32DevQueLen = ctx->s32DevQueLen;
 
     result = RK_MPI_AI_SetPubAttr(aiDevId, &aiAttr);
     if (result != 0) {
-        RK_LOGE("ai set attr fail, reason = %d", result);
+        RK_LOGE("ai set attr fail, reason = %X", result);
         goto __FAILED;
     }
 
     result = RK_MPI_AI_Enable(aiDevId);
     if (result != 0) {
-        RK_LOGE("ai enable fail, reason = %d", result);
+        RK_LOGE("ai enable fail, reason = %X", result);
         goto __FAILED;
     }
 
     return RK_SUCCESS;
 __FAILED:
+    result =  RK_MPI_AI_Disable(aiDevId);
+    if (result != 0) {
+        RK_LOGE("ai disable fail, reason = %X", result);
+        return RK_FAILURE;
+    }
+
     return RK_FAILURE;
 }
 
@@ -206,10 +265,13 @@ RK_S32 test_init_ai_aed(TEST_AI_CTX_S *params) {
 
     if (params->s32AedEnable) {
         AI_AED_CONFIG_S stAiAedConfig, stAiAedConfig2;
+        memset(&stAiAedConfig, 0, sizeof(AI_AED_CONFIG_S));
+        memset(&stAiAedConfig2, 0, sizeof(AI_AED_CONFIG_S));
 
         stAiAedConfig.fSnrDB = 10.0f;
-        stAiAedConfig.fLsdDB = -25.0f;
+        stAiAedConfig.fLsdDB = -35.0f;
         stAiAedConfig.s32Policy = 1;
+        stAiAedConfig.fSmoothParam = 0.9;
 
         result = RK_MPI_AI_SetAedAttr(params->s32DevId, params->s32ChnIndex, &stAiAedConfig);
         if (result != RK_SUCCESS) {
@@ -247,10 +309,13 @@ static RK_S32 test_init_ai_aed2(TEST_AI_CTX_S *params) {
 
     if (params->s32AedEnable) {
         AI_AED_CONFIG_S stAiAedConfig, stAiAedConfig2;
+        memset(&stAiAedConfig, 0, sizeof(AI_AED_CONFIG_S));
+        memset(&stAiAedConfig2, 0, sizeof(AI_AED_CONFIG_S));
 
         stAiAedConfig.fSnrDB = 10.0f;
-        stAiAedConfig.fLsdDB = -25.0f;
+        stAiAedConfig.fLsdDB = -35.0f;
         stAiAedConfig.s32Policy = 2;
+        stAiAedConfig.fSmoothParam = 0.9;
 
         result = RK_MPI_AI_SetAedAttr(params->s32DevId, params->s32ChnIndex, &stAiAedConfig);
         if (result != RK_SUCCESS) {
@@ -288,8 +353,35 @@ static RK_S32 test_init_ai_bcd(TEST_AI_CTX_S *params) {
 
     if (params->s32BcdEnable) {
         AI_BCD_CONFIG_S stAiBcdConfig, stAiBcdConfig2;
+        memset(&stAiBcdConfig, 0, sizeof(AI_BCD_CONFIG_S));
+        memset(&stAiBcdConfig2, 0, sizeof(AI_BCD_CONFIG_S));
 
-        stAiBcdConfig.mFrameLen = 100;
+        stAiBcdConfig.mFrameLen = 35;
+        stAiBcdConfig.mConfirmProb = 0.7f;
+        switch (params->s32DeviceChannel) {
+        case 4:
+            // just for example: 2mic + 2ref
+            stAiBcdConfig.stSedCfg.s64RecChannelType = 0x03;
+            break;
+        case 6:
+            // just for example: 4mic + 2ref
+            stAiBcdConfig.stSedCfg.s64RecChannelType = 0x0f;
+            break;
+        case 8:
+            // just for example: 6mic + 2ref
+            stAiBcdConfig.stSedCfg.s64RecChannelType = 0x3f;
+            break;
+        default:
+            // by default is 1mic + 1ref, it will be set by internal if is not specified.
+            // stAiBcdConfig.stSedCfg.s64RecChannelType = 0x01;
+            break;
+        }
+        stAiBcdConfig.stSedCfg.s32FrameLen = 60; // framelen is 60 by default.
+        if (stAiBcdConfig.stSedCfg.s64RecChannelType != 0 ||
+            stAiBcdConfig.stSedCfg.s32FrameLen != 0)
+            stAiBcdConfig.stSedCfg.bUsed = RK_TRUE;
+        if (params->pBcdModelPath != RK_NULL)
+            memcpy(stAiBcdConfig.aModelPath, params->pBcdModelPath, strlen(params->pBcdModelPath));
 
         result = RK_MPI_AI_SetBcdAttr(params->s32DevId, params->s32ChnIndex, &stAiBcdConfig);
         if (result != RK_SUCCESS) {
@@ -327,8 +419,35 @@ static RK_S32 test_init_ai_bcd2(TEST_AI_CTX_S *params) {
 
     if (params->s32BcdEnable) {
         AI_BCD_CONFIG_S stAiBcdConfig, stAiBcdConfig2;
+        memset(&stAiBcdConfig, 0, sizeof(AI_BCD_CONFIG_S));
+        memset(&stAiBcdConfig2, 0, sizeof(AI_BCD_CONFIG_S));
 
-        stAiBcdConfig.mFrameLen = 100;
+        stAiBcdConfig.mFrameLen = 40;
+        stAiBcdConfig.mConfirmProb = 0.85f;
+        switch (params->s32DeviceChannel) {
+        case 4:
+            // just for example: 2mic + 2ref
+            stAiBcdConfig.stSedCfg.s64RecChannelType = 0x03;
+            break;
+        case 6:
+            // just for example: 4mic + 2ref
+            stAiBcdConfig.stSedCfg.s64RecChannelType = 0x0f;
+            break;
+        case 8:
+            // just for example: 6mic + 2ref
+            stAiBcdConfig.stSedCfg.s64RecChannelType = 0x3f;
+            break;
+        default:
+            // by default is 1mic + 1ref, it will be set by internal if is not specified.
+            // stAiBcdConfig.stSedCfg.s64RecChannelType = 0x01;
+            break;
+        }
+        stAiBcdConfig.stSedCfg.s32FrameLen = 80;
+        if (stAiBcdConfig.stSedCfg.s64RecChannelType != 0 ||
+            stAiBcdConfig.stSedCfg.s32FrameLen != 0)
+            stAiBcdConfig.stSedCfg.bUsed = RK_TRUE;
+        if (params->pBcdModelPath != RK_NULL)
+            memcpy(stAiBcdConfig.aModelPath, params->pBcdModelPath, strlen(params->pBcdModelPath));
 
         result = RK_MPI_AI_SetBcdAttr(params->s32DevId, params->s32ChnIndex, &stAiBcdConfig);
         if (result != RK_SUCCESS) {
@@ -366,8 +485,11 @@ static RK_S32 test_init_ai_buz(TEST_AI_CTX_S *params) {
 
     if (params->s32BuzEnable) {
         AI_BUZ_CONFIG_S stAiBuzConfig, stAiBuzConfig2;
+        memset(&stAiBuzConfig, 0, sizeof(AI_BUZ_CONFIG_S));
+        memset(&stAiBuzConfig2, 0, sizeof(AI_BUZ_CONFIG_S));
 
         stAiBuzConfig.mFrameLen = 100;
+        stAiBuzConfig.mConfirmProb = 0.5;
 
         result = RK_MPI_AI_SetBuzAttr(params->s32DevId, params->s32ChnIndex, &stAiBuzConfig);
         if (result != RK_SUCCESS) {
@@ -405,8 +527,11 @@ static RK_S32 test_init_ai_buz2(TEST_AI_CTX_S *params) {
 
     if (params->s32BuzEnable) {
         AI_BUZ_CONFIG_S stAiBuzConfig, stAiBuzConfig2;
+        memset(&stAiBuzConfig, 0, sizeof(AI_BUZ_CONFIG_S));
+        memset(&stAiBuzConfig2, 0, sizeof(AI_BUZ_CONFIG_S));
 
         stAiBuzConfig.mFrameLen = 100;
+        stAiBuzConfig.mConfirmProb = 0.5;
 
         result = RK_MPI_AI_SetBuzAttr(params->s32DevId, params->s32ChnIndex, &stAiBuzConfig);
         if (result != RK_SUCCESS) {
@@ -444,8 +569,11 @@ static RK_S32 test_init_ai_gbs(TEST_AI_CTX_S *params) {
 
     if (params->s32GbsEnable) {
         AI_GBS_CONFIG_S stAiGbsConfig, stAiGbsConfig2;
+        memset(&stAiGbsConfig, 0, sizeof(AI_GBS_CONFIG_S));
+        memset(&stAiGbsConfig2, 0, sizeof(AI_GBS_CONFIG_S));
 
         stAiGbsConfig.mFrameLen = 30;
+        stAiGbsConfig.mConfirmProb = 0.8;
 
         result = RK_MPI_AI_SetGbsAttr(params->s32DevId, params->s32ChnIndex, &stAiGbsConfig);
         if (result != RK_SUCCESS) {
@@ -483,8 +611,11 @@ static RK_S32 test_init_ai_gbs2(TEST_AI_CTX_S *params) {
 
     if (params->s32GbsEnable) {
         AI_GBS_CONFIG_S stAiGbsConfig, stAiGbsConfig2;
+        memset(&stAiGbsConfig, 0, sizeof(AI_GBS_CONFIG_S));
+        memset(&stAiGbsConfig2, 0, sizeof(AI_GBS_CONFIG_S));
 
         stAiGbsConfig.mFrameLen = 30;
+        stAiGbsConfig.mConfirmProb = 0.8;
 
         result = RK_MPI_AI_SetGbsAttr(params->s32DevId, params->s32ChnIndex, &stAiGbsConfig);
         if (result != RK_SUCCESS) {
@@ -517,12 +648,106 @@ static RK_S32 test_init_ai_gbs2(TEST_AI_CTX_S *params) {
     return RK_SUCCESS;
 }
 
+static RK_S32 test_init_ai_sed_agc(TEST_AI_CTX_S *params) {
+    RK_S32 result;
+    AUDIO_AGC_CONFIG_S stSedAgcConfig;
+    memset(&stSedAgcConfig, 0, sizeof(AUDIO_AGC_CONFIG_S));
+
+    stSedAgcConfig.fAttackTime = 200.0;
+    stSedAgcConfig.fReleaseTime = 400.0;
+    stSedAgcConfig.fMaxGain = 30;
+    stSedAgcConfig.fMaxPeak = -3.0;
+    stSedAgcConfig.fRk0 = 2;
+    stSedAgcConfig.fRth0 = -70;
+    stSedAgcConfig.fRth1 = -45;
+    stSedAgcConfig.fRth2 = -40;
+
+    stSedAgcConfig.fAttenuateTime = 1000;
+    stSedAgcConfig.fRk1 = 0.8;
+    stSedAgcConfig.fRk2 = 0.4;
+    stSedAgcConfig.fLineGainDb = -25.0f;
+    stSedAgcConfig.s32SwSmL0 = 40;
+    stSedAgcConfig.s32SwSmL1 = 80;
+    stSedAgcConfig.s32SwSmL2 = 80;
+
+    result = RK_MPI_AI_SetSedAgcAttr(params->s32DevId, params->s32ChnIndex, &stSedAgcConfig);
+    if (result != RK_SUCCESS) {
+        RK_LOGE("%s: SetGbsAttr(%d,%d) failed with %#x",
+            __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+        return result;
+    }
+
+    result = RK_MPI_AI_GetSedAgcAttr(params->s32DevId, params->s32ChnIndex, &stSedAgcConfig);
+    if (result != RK_SUCCESS) {
+        RK_LOGE("%s: SetGbsAttr(%d,%d) failed with %#x",
+            __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+        return result;
+    }
+
+    result = RK_MPI_AI_EnableSedAgc(params->s32DevId, params->s32ChnIndex);
+    if (result != RK_SUCCESS) {
+        RK_LOGE("%s: EnableSedAgc(%d,%d) failed with %#x",
+            __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+        return result;
+    }
+
+    return RK_SUCCESS;
+}
+
+static RK_S32 test_init_ai_sed_fir(TEST_AI_CTX_S *params) {
+    RK_S32 result;
+    result = RK_MPI_AI_EnableSedFir(params->s32DevId, params->s32ChnIndex);
+    if (result != RK_SUCCESS) {
+        RK_LOGE("%s: EnableSedFir(%d,%d) failed with %#x",
+            __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+        return result;
+    }
+
+    return RK_SUCCESS;
+}
+
 RK_S32 test_init_ai_vqe(TEST_AI_CTX_S *params) {
     AI_VQE_CONFIG_S stAiVqeConfig, stAiVqeConfig2;
+    AI_VQE_MOD_ENABLE_S stAiVqeModEnable;
     RK_S32 result;
 
     if (params->s32VqeEnable == 0)
         return RK_SUCCESS;
+
+    if (params->s32VqeEnable == 2) {
+        //When it is necessary to configure module switches separately, this interface needs to be called.
+        //By default, it can be ignored.
+        memset(&stAiVqeModEnable, 0, sizeof(AI_VQE_MOD_ENABLE_S));
+        // enable all VQE modules
+        stAiVqeModEnable.bAec = RK_TRUE;
+        stAiVqeModEnable.bAecDelay = RK_TRUE;
+        stAiVqeModEnable.bBf = RK_TRUE;
+        stAiVqeModEnable.bFastAec = RK_TRUE;
+        stAiVqeModEnable.bWakeup = RK_FALSE; // keep disabled and don't need to test it
+        stAiVqeModEnable.bDereverb = RK_TRUE;
+        stAiVqeModEnable.bNlp = RK_FALSE; // not supported
+        stAiVqeModEnable.bAes = RK_TRUE;
+        stAiVqeModEnable.bAgc = RK_TRUE;
+        stAiVqeModEnable.bAnr = RK_TRUE;
+        stAiVqeModEnable.bGsc = RK_TRUE;
+        stAiVqeModEnable.bGscMethod = RK_TRUE;
+        stAiVqeModEnable.bDtd = RK_TRUE;
+        stAiVqeModEnable.bCng = RK_TRUE;
+        stAiVqeModEnable.bEq = RK_TRUE;
+        stAiVqeModEnable.bHowling = RK_TRUE;
+        stAiVqeModEnable.bDoa = RK_TRUE;
+        stAiVqeModEnable.bWind = RK_TRUE;
+        stAiVqeModEnable.bAinr = RK_FALSE; // disabled by default
+
+        //When it is necessary to configure module switches separately, this interface needs to be called.
+        //By default, it can be ignored.
+        result = RK_MPI_AI_SetVqeModuleEnable(params->s32DevId, params->s32ChnIndex, &stAiVqeModEnable);
+        if (result != RK_SUCCESS) {
+            RK_LOGE("%s: RK_MPI_AI_SetVqeModuleEnable(%d,%d) failed with %#x",
+                __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+            return result;
+        }
+    }
 
     // Need to config enCfgMode to VQE attr even the VQE is not enabled
     memset(&stAiVqeConfig, 0, sizeof(AI_VQE_CONFIG_S));
@@ -538,6 +763,28 @@ RK_S32 test_init_ai_vqe(TEST_AI_CTX_S *params) {
 
     stAiVqeConfig.s32WorkSampleRate = params->s32SampleRate;
     stAiVqeConfig.s32FrameSample = params->s32SampleRate * params->s32VqeGapMs / 1000;
+
+    /* FIXME: for capture with more channel */
+    if (params->s32DeviceChannel == 4) {
+        stAiVqeConfig.s64RefChannelType = 0x0c;
+        stAiVqeConfig.s64RecChannelType = 0x03;
+    } else if (params->s32DeviceChannel == 3) {
+        stAiVqeConfig.s64RefChannelType = 0x04;
+        stAiVqeConfig.s64RecChannelType = 0x03;
+    } else {
+        stAiVqeConfig.s64RefChannelType = 0x02;
+        stAiVqeConfig.s64RecChannelType = 0x01;
+    }
+
+    for (int i = 0; i < params->s32DeviceChannel; i++)
+        stAiVqeConfig.s64ChannelLayoutType |= (1 << i);
+
+    RK_LOGI("device_ch:%d layout ref:0x%llx rec:0x%llx ch_layout:0x%llx",
+            params->s32DeviceChannel,
+            stAiVqeConfig.s64RefChannelType,
+            stAiVqeConfig.s64RecChannelType,
+            stAiVqeConfig.s64ChannelLayoutType);
+
     result = RK_MPI_AI_SetVqeAttr(params->s32DevId, params->s32ChnIndex, 0, 0, &stAiVqeConfig);
     if (result != RK_SUCCESS) {
         RK_LOGE("%s: SetVqeAttr(%d,%d) failed with %#x",
@@ -577,6 +824,12 @@ RK_S32 test_init_mpi_ai(TEST_AI_CTX_S *params) {
         return RK_FAILURE;
     }
 
+    if (params->s32SetTrackMode) {
+        RK_LOGI("test info : set track mode = %d", params->s32SetTrackMode);
+        RK_MPI_AI_SetTrackMode(params->s32DevId, (AUDIO_TRACK_MODE_E)params->s32SetTrackMode);
+        params->s32SetTrackMode = 0;
+    }
+
     result = test_init_ai_aed(params);
     if (result != 0) {
         RK_LOGE("ai aed init fail, reason = %x, aiChn = %d", result, params->s32ChnIndex);
@@ -599,6 +852,21 @@ RK_S32 test_init_mpi_ai(TEST_AI_CTX_S *params) {
     if (result != 0) {
         RK_LOGE("ai gbs init fail, reason = %x, aiChn = %d", result, params->s32ChnIndex);
         return RK_FAILURE;
+    }
+
+    if (params->s32AedEnable || params->s32BcdEnable ||
+        params->s32BuzEnable || params->s32GbsEnable) {
+        result = test_init_ai_sed_agc(params);
+        if (result != 0) {
+            RK_LOGE("ai sed agc init fail, reason = %x, aiChn = %d", result, params->s32ChnIndex);
+            return RK_FAILURE;
+        }
+
+        result = test_init_ai_sed_fir(params);
+        if (result != 0) {
+            RK_LOGE("ai sed fir init fail, reason = %x, aiChn = %d", result, params->s32ChnIndex);
+            return RK_FAILURE;
+        }
     }
 
     result = test_init_ai_vqe(params);
@@ -697,6 +965,23 @@ RK_S32 test_deinit_mpi_ai(TEST_AI_CTX_S *params) {
         params->s32GbsEnable = 0;
     }
 
+    if (params->s32AedEnable || params->s32BcdEnable ||
+        params->s32BuzEnable || params->s32GbsEnable) {
+        result = RK_MPI_AI_DisableSedAgc(params->s32DevId, params->s32ChnIndex);
+        if (result != RK_SUCCESS) {
+            RK_LOGE("%s: RK_MPI_AI_DisableSedAgc(%d,%d) failed with %#x",
+                __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+            return result;
+        }
+
+        result = RK_MPI_AI_DisableSedFir(params->s32DevId, params->s32ChnIndex);
+        if (result != RK_SUCCESS) {
+            RK_LOGE("%s: RK_MPI_AI_DisableSedFir(%d,%d) failed with %#x",
+                __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+            return result;
+        }
+    }
+
     if (params->s32VqeEnable) {
         result = RK_MPI_AI_DisableVqe(params->s32DevId, params->s32ChnIndex);
         if (result != RK_SUCCESS) {
@@ -719,13 +1004,7 @@ RK_S32 test_deinit_mpi_ai(TEST_AI_CTX_S *params) {
 
     result = RK_MPI_AI_DisableChn(params->s32DevId, params->s32ChnIndex);
     if (result != 0) {
-        RK_LOGE("ai disable channel fail, reason = %d", result);
-        return RK_FAILURE;
-    }
-
-    result =  RK_MPI_AI_Disable(params->s32DevId);
-    if (result != 0) {
-        RK_LOGE("ai disable fail, reason = %d", result);
+        RK_LOGE("ai disable dev(%d) channel(%d) fail, reason = %X", params->s32DevId, params->s32ChnIndex, result);
         return RK_FAILURE;
     }
 
@@ -744,6 +1023,9 @@ static AUDIO_BIT_WIDTH_E find_bit_width(RK_S32 bit) {
       case 24:
         bitWidth = AUDIO_BIT_WIDTH_24;
         break;
+      case 32:
+        bitWidth = AUDIO_BIT_WIDTH_32;
+        break;
       default:
         RK_LOGE("bitwidth(%d) not support", bit);
         return AUDIO_BIT_WIDTH_BUTT;
@@ -753,20 +1035,7 @@ static AUDIO_BIT_WIDTH_E find_bit_width(RK_S32 bit) {
 }
 
 static AUDIO_SOUND_MODE_E find_sound_mode(RK_S32 ch) {
-    AUDIO_SOUND_MODE_E channel = AUDIO_SOUND_MODE_BUTT;
-    switch (ch) {
-      case 1:
-        channel = AUDIO_SOUND_MODE_MONO;
-        break;
-      case 2:
-        channel = AUDIO_SOUND_MODE_STEREO;
-        break;
-      default:
-        RK_LOGE("channel = %d not support", ch);
-        return AUDIO_SOUND_MODE_BUTT;
-    }
-
-    return channel;
+    return ai_find_sound_mode(ch);
 }
 
 void* sendDataThread(void * ptr) {
@@ -775,7 +1044,7 @@ void* sendDataThread(void * ptr) {
     RK_S32 result = 0;
     RK_S32 s32MilliSec = -1;
     RK_S32 bufferLen = 1024;
-    RK_S32 readLen = bufferLen;
+    RK_S32 frameSize = 0;
     RK_S32 frames = 0;
     AUDIO_FRAME_S sendFrame;
     RK_U8  *srcData = RK_NULL;
@@ -790,17 +1059,61 @@ void* sendDataThread(void * ptr) {
         goto __EXIT;
     }
 
+    if (params->s32AedEnable || params->s32BcdEnable ||
+        params->s32BuzEnable || params->s32GbsEnable) {
+        frameSize = params->s32DeviceChannel * params->s32BitWidth / 8;
+        switch (params->s32DeviceSampleRate) {
+            case 8000:
+                bufferLen = frameSize * 128;
+                break;
+            case 16000:
+                bufferLen = frameSize * 256;
+                break;
+            default:
+                RK_LOGE("samplerate = %d not support", params->s32DeviceSampleRate);
+                return RK_NULL;
+        }
+    }
+
+    if (params->s32VqeEnable) {
+        frameSize = params->s32DeviceChannel * params->s32BitWidth / 8;
+        switch (params->s32DeviceSampleRate) {
+            case 8000:
+                bufferLen = frameSize * 128;
+                break;
+            case 16000:
+                bufferLen = frameSize * 256;
+                break;
+            case 24000:
+                bufferLen = frameSize * 384;
+                break;
+            case 32000:
+                bufferLen = frameSize * 512;
+                break;
+            case 44100:
+                bufferLen = frameSize * 704;
+                break;
+            case 48000:
+                bufferLen = frameSize * 768;
+                break;
+            default:
+                RK_LOGE("samplerate = %d not support", params->s32DeviceSampleRate);
+                return RK_NULL;
+        }
+    }
+
     srcData = reinterpret_cast<RK_U8 *>(calloc(bufferLen, sizeof(RK_U8)));
     if (!srcData) {
-        RK_LOGE("malloc pstVdecCtx falied");
+        RK_LOGE("malloc data falied");
         goto __EXIT;
     }
 
     while (!gAiExit) {
-        size = fread(srcData, 1, readLen, file);
+        size = fread(srcData, 1, bufferLen, file);
 
         sendFrame.u32Len = size;
         sendFrame.u64TimeStamp = timeStamp++;
+        sendFrame.s32SampleRate = params->s32DeviceSampleRate;
         sendFrame.enBitWidth = find_bit_width(params->s32BitWidth);
         sendFrame.enSoundMode = find_sound_mode(params->s32DeviceChannel);
         sendFrame.bBypassMbBlk = RK_FALSE;
@@ -879,13 +1192,61 @@ void* getDataThread(void * ptr) {
     RK_U32 bcd_count = 0, bcd_flag = 0;
     RK_U32 buz_count = 0, buz_flag = 0;
     RK_U32 gbs_count = 0, gbs_flag = 0;
+    RK_U32 ai_count = 0;
+    RK_BOOL bWait = RK_FALSE;
+    RK_U32 vqe_count = 0, vqe_flag = 0;
+    RK_U32 config_flag = 0;
+    fd_set readfds, writefds;
+    struct timeval timeout;
+    // mode1: oneshot words
+    const char *mode1_wakeup_words[8] = {
+        "No wake",
+        "Wo Yao Pai Zhao",
+        "Guan Bi Re Dian",
+        "Da Kai Re Dian",
+        "Guan Bi Lu Yin",
+        "Da Kai Lu Yin",
+        "Guan Bi Ping Mu",
+        "Da Kai Ping Mu",
+    };
+    // mode2: wakeup words
+    const char *mode2_wakeup_words[2] = {
+        "No wake",
+        "Xiao He Xiao He",
+    };
+    // mode2: command words
+    const char *mode2_command_words[19] = {
+        "No command",
+        "Gei <Ba Ba> Da Dian Hua",
+        "Da Dian Hua Gei <Ba Ba>",
+        "Hu Jiao <Ba Ba>",
+        "Gei <Ma Ma> Da Dian Hua",
+        "Da Dian Hua Gei <Ma Ma>",
+        "Hu Jiao <Ma Ma>",
+        "Gei <Ye Ye> Da Dian Hua",
+        "Da Dian Hua Gei <Ye Ye>",
+        "Hu Jiao <Ye Ye>",
+        "Gei <Nai Nai> Da Dian Hua",
+        "Da Dian Hua Gei <Nai Nai>",
+        "Hu Jiao <Nai Nai>",
+        "Gei <Wai Gong> Da Dian Hua",
+        "Da Dian Hua Gei <Wai Gong>",
+        "Hu Jiao <Wai Gong>",
+        "Gei <Wai Po> Da Dian Hua",
+        "Da Dian Hua Gei <Wai Po>",
+        "Hu Jiao <Wai Po>",
+    };
 
     if (params->dstFilePath) {
         AUDIO_SAVE_FILE_INFO_S save;
         save.bCfg = RK_TRUE;
         save.u32FileSize = 1024;
         snprintf(save.aFilePath, sizeof(save.aFilePath), "%s", params->dstFilePath);
-        snprintf(save.aFileName, sizeof(save.aFileName), "%s", "cap_out.pcm");
+
+        if (params->s32ChnIndex > 0)
+            snprintf(save.aFileName, sizeof(save.aFileName), "%s%d%s", "cap_out_", params->s32ChnIndex, ".pcm");
+        else
+            snprintf(save.aFileName, sizeof(save.aFileName), "%s", "cap_out.pcm");
         RK_MPI_AI_SaveFile(params->s32DevId, params->s32ChnIndex, &save);
     }
 
@@ -918,6 +1279,13 @@ void* getDataThread(void * ptr) {
         RK_ASSERT(buf_aed != RK_NULL);
         fp_gbs = fopen("/tmp/cap_gbs_1ch.pcm", "wb");
         RK_ASSERT(fp_gbs != RK_NULL);
+    }
+
+    if (params->s32FdGetEnable) {
+        RK_LOGI("%s - fd get enable", __func__);
+        params->s32DevFd = RK_MPI_AI_GetFd(params->s32DevId, params->s32ChnIndex);
+        timeout.tv_sec = 1;
+        timeout.tv_usec = 0;
     }
 
     while (!gAiExit || params->s32DataReadEnable) {
@@ -1008,19 +1376,140 @@ void* getDataThread(void * ptr) {
             gbs_count++;
         }
 
-        result = RK_MPI_AI_GetFrame(params->s32DevId, params->s32ChnIndex, &getFrame, RK_NULL, s32MilliSec);
-        if (result == 0) {
-            void* data = RK_MPI_MB_Handle2VirAddr(getFrame.pMbBlk);
-            RK_LOGV("data = %p, len = %d", data, getFrame.u32Len);
-            if (getFrame.u32Len <= 0) {
-                RK_LOGD("get ai frame end");
+        if (!params->s32FdGetEnable) {
+            result = RK_MPI_AI_GetFrame(params->s32DevId, params->s32ChnIndex, &getFrame, RK_NULL, s32MilliSec);
+            if (result == 0) {
+                void* data = RK_MPI_MB_Handle2VirAddr(getFrame.pMbBlk);
+                int   len  = getFrame.u32Len;
+                RK_LOGI("dev(%d) chn (%d) cnt(%d) data = %p, len = %d, pts = %llu", params->s32DevId, params->s32ChnIndex, ai_count, data, getFrame.u32Len, getFrame.u64TimeStamp);
+                RK_MPI_AI_ReleaseFrame(params->s32DevId, params->s32ChnIndex, &getFrame, RK_NULL);
+                if (len <= 0) {
+                    RK_LOGD("get ai frame end");
+                    break;
+                }
+            } else {
                 break;
             }
-
-            RK_MPI_AI_ReleaseFrame(params->s32DevId, params->s32ChnIndex, &getFrame, RK_NULL);
+        } else {
+            FD_ZERO(&readfds);
+            FD_SET(params->s32DevFd, &readfds);
+            timeout.tv_sec = 1;
+            timeout.tv_usec = 0;
+            result = select(params->s32DevFd + 1, &readfds, NULL, NULL, &timeout);
+            if (result == -1) {
+                perror("select");
+                exit(EXIT_FAILURE);
+            } else if (result) {
+                if (FD_ISSET(params->s32DevFd, &readfds)) {
+                    result = RK_MPI_AI_GetFrame(params->s32DevId, params->s32ChnIndex, &getFrame, RK_NULL, s32MilliSec);
+                    if (result == 0) {
+                        void* data = RK_MPI_MB_Handle2VirAddr(getFrame.pMbBlk);
+                        int   len  = getFrame.u32Len;
+                        RK_LOGI("dev(%d) chn (%d) cnt(%d) data = %p, len = %d, pts = %llu", params->s32DevId, params->s32ChnIndex, ai_count, data, getFrame.u32Len, getFrame.u64TimeStamp);
+                        RK_MPI_AI_ReleaseFrame(params->s32DevId, params->s32ChnIndex, &getFrame, RK_NULL);
+                        if (len <= 0) {
+                            RK_LOGD("get ai frame end");
+                            break;
+                        }
+                    } else {
+                        RK_LOGE("get ai frame failed, result = %X", result);
+                    }
+                }
+            } else {
+                printf("fd get timeout occurred %d\n", result);
+            }
         }
 
-        //dump results of SED(AED/BCD) modules
+        if (params->s32VqeEnable == 2) {
+            AI_VQE_MOD_ENABLE_S stAiVqeModEnable;
+
+            memset(&stAiVqeModEnable, 0, sizeof(AI_VQE_MOD_ENABLE_S));
+            if ((vqe_count + 1) % 50 == 0) {
+                if (vqe_flag) {
+                    // enable all VQE modules
+                    stAiVqeModEnable.bAec = RK_TRUE;
+                    stAiVqeModEnable.bAecDelay = RK_TRUE;
+                    stAiVqeModEnable.bBf = RK_TRUE;
+                    stAiVqeModEnable.bFastAec = RK_TRUE;
+                    stAiVqeModEnable.bWakeup = RK_TRUE;
+                    stAiVqeModEnable.bDereverb = RK_TRUE;
+                    stAiVqeModEnable.bNlp = RK_FALSE; // not supported
+                    stAiVqeModEnable.bAes = RK_TRUE;
+                    stAiVqeModEnable.bAgc = RK_TRUE;
+                    stAiVqeModEnable.bAnr = RK_TRUE;
+                    stAiVqeModEnable.bGsc = RK_TRUE;
+                    stAiVqeModEnable.bGscMethod = RK_TRUE;
+                    stAiVqeModEnable.bDtd = RK_TRUE;
+                    stAiVqeModEnable.bCng = RK_TRUE;
+                    stAiVqeModEnable.bEq = RK_TRUE;
+                    stAiVqeModEnable.bHowling = RK_TRUE;
+                    stAiVqeModEnable.bDoa = RK_TRUE;
+                    stAiVqeModEnable.bWind = RK_TRUE;
+                    stAiVqeModEnable.bAinr = RK_FALSE; // disabled by default and customized according to customer needs
+                    vqe_flag = 0;
+                } else {
+                    // disable all VQE modules
+                    stAiVqeModEnable.bAec = RK_FALSE;
+                    stAiVqeModEnable.bAecDelay = RK_FALSE;
+                    stAiVqeModEnable.bBf = RK_TRUE;  // keeping BF enabled and mono output for testing
+                    stAiVqeModEnable.bFastAec = RK_FALSE;
+                    stAiVqeModEnable.bWakeup = RK_FALSE;
+                    stAiVqeModEnable.bDereverb = RK_FALSE;
+                    stAiVqeModEnable.bNlp = RK_FALSE;
+                    stAiVqeModEnable.bAes = RK_FALSE;
+                    stAiVqeModEnable.bAgc = RK_FALSE;
+                    stAiVqeModEnable.bAnr = RK_FALSE;
+                    stAiVqeModEnable.bGsc = RK_FALSE;
+                    stAiVqeModEnable.bGscMethod = RK_FALSE;
+                    stAiVqeModEnable.bDtd = RK_FALSE;
+                    stAiVqeModEnable.bCng = RK_FALSE;
+                    stAiVqeModEnable.bEq = RK_FALSE;
+                    stAiVqeModEnable.bHowling = RK_FALSE;
+                    stAiVqeModEnable.bDoa = RK_FALSE;
+                    stAiVqeModEnable.bWind = RK_FALSE;
+                    stAiVqeModEnable.bAinr = RK_FALSE;
+                    vqe_flag = 1;
+                }
+
+                // When it is necessary to configure module switches separately, this interface needs to be called.
+                // By default, it can be ignored.
+                result = RK_MPI_AI_SetVqeModuleEnable(params->s32DevId, params->s32ChnIndex, &stAiVqeModEnable);
+                if (result != RK_SUCCESS) {
+                    RK_LOGE("%s: RK_MPI_AI_SetVqeModuleEnable(%d,%d) failed with %#x",
+                        __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+                    return RK_NULL;
+                }
+            }
+            vqe_count++;
+        }
+
+        // dump results of VQE module
+        if (params->s32VqeEnable && params->s32VqeResult) {
+            AI_VQE_RESULT_S vqe_result;
+
+            memset(&vqe_result, 0, sizeof(vqe_result));
+            result = RK_MPI_AI_GetVqeResult(params->s32DevId, params->s32ChnIndex, &vqe_result);
+            if (result == 0) {
+                if (vqe_result.s32WakeupMode & 0x02) {
+                    if (vqe_result.s32WakeupStatus > 0 && vqe_result.s32WakeupStatus <= 1)
+                        RK_LOGI("VQE Result: mode2 wakeup word[%d]:\"%s\"\n",
+                                vqe_result.s32WakeupStatus, mode2_wakeup_words[vqe_result.s32WakeupStatus]);
+                    if (vqe_result.s32WakeupCmdID > 0 && vqe_result.s32WakeupCmdID <= 18) {
+                        RK_LOGI("VQE Result: mode2 command word[%d]:\"%s\" score:%f\n",
+                                vqe_result.s32WakeupCmdID,
+                                mode2_command_words[vqe_result.s32WakeupCmdID],
+                                vqe_result.s32WakeupCmdScore);
+                    }
+                } else if (vqe_result.s32WakeupMode & 0x01) {
+                    if (vqe_result.s32WakeupStatus > 0 && vqe_result.s32WakeupStatus <= 7)
+                        RK_LOGI("VQE Result: mode1 wakeup word[%d]:\"%s\"\n",
+                                vqe_result.s32WakeupStatus, mode1_wakeup_words[vqe_result.s32WakeupStatus]);
+                }
+                RK_LOGI("VQE Result: DOA Angle: %d\n", vqe_result.s32VqeDoaAngle);
+            }
+        }
+
+        // dump results of SED(AED/BCD) modules
         if (params->s32AedEnable) {
             AI_AED_RESULT_S aed_result;
 
@@ -1099,6 +1588,78 @@ void* getDataThread(void * ptr) {
                 fwrite(buf_gbs, s32AiAlgoFrames * 1 * sizeof(RK_S16), 1, fp_gbs);
             }
         }
+        ai_count++;
+        if (params->s32AiCount > 0) {
+            if (ai_count > params->s32AiCount) {
+                RK_LOGI("ai_count:%d > s32AiCount:%d s32VqeEnable:%d",
+                        ai_count, params->s32AiCount, params->s32VqeEnable);
+                if (params->s32VqeEnable == 3) {
+                    AI_VQE_CONFIG_S stAiVqeConfig;
+                    RK_S32 ret = 0;
+
+                    RK_LOGI("AI VQE is Disabling");
+                    ret = RK_MPI_AI_DisableVqe(params->s32DevId, params->s32ChnIndex);
+                    if (ret != RK_SUCCESS) {
+                        RK_LOGE("%s: RK_MPI_AI_DisableVqe(%d,%d) failed with %#x",
+                            __FUNCTION__, params->s32DevId, params->s32ChnIndex, ret);
+                        return RK_NULL;
+                    }
+
+                    // Need to config enCfgMode to VQE attr even the VQE is not enabled
+                    memset(&stAiVqeConfig, 0, sizeof(AI_VQE_CONFIG_S));
+
+                    if (config_flag == 0) {
+                        if (params->pVqeCfgPath != RK_NULL) {
+                            stAiVqeConfig.enCfgMode = AIO_VQE_CONFIG_LOAD_FILE;
+                            memcpy(stAiVqeConfig.aCfgFile, params->pVqeCfgPath, strlen(params->pVqeCfgPath));
+                        }
+                        config_flag = 1;
+                    } else {
+                        stAiVqeConfig.enCfgMode = AIO_VQE_CONFIG_LOAD_FILE;
+                        strcpy(stAiVqeConfig.aCfgFile, "/userdata/config_aivqe_other.json");
+                        config_flag = 0;
+                    }
+                    RK_LOGI("AI VQE is config_flag=%d, aCfgFile:%s", config_flag, stAiVqeConfig.aCfgFile);
+
+                    if (params->s32VqeGapMs != 16 && params->s32VqeGapMs != 10) {
+                        RK_LOGE("Invalid gap: %d, just supports 16ms or 10ms for AI VQE", params->s32VqeGapMs);
+                        return RK_NULL;
+                    }
+
+                    stAiVqeConfig.s32WorkSampleRate = params->s32SampleRate;
+                    stAiVqeConfig.s32FrameSample = params->s32SampleRate * params->s32VqeGapMs / 1000;
+
+                    if (params->s32DeviceChannel == 4) {
+                        stAiVqeConfig.s64RefChannelType = 0x0c;
+                        stAiVqeConfig.s64RecChannelType = 0x03;
+                    } else {
+                        stAiVqeConfig.s64RefChannelType = 0x02;
+                        stAiVqeConfig.s64RecChannelType = 0x01;
+                    }
+
+                    for (int i = 0; i < params->s32DeviceChannel; i++)
+                        stAiVqeConfig.s64ChannelLayoutType |= (1 << i);
+
+                    ret = RK_MPI_AI_SetVqeAttr(params->s32DevId, params->s32ChnIndex, 0, 0, &stAiVqeConfig);
+                    if (ret != RK_SUCCESS) {
+                        RK_LOGE("%s: SetVqeAttr(%d,%d) failed with %#x",
+                            __FUNCTION__, params->s32DevId, params->s32ChnIndex, ret);
+                        return RK_NULL;
+                    }
+
+                    ret = RK_MPI_AI_EnableVqe(params->s32DevId, params->s32ChnIndex);
+                    if (ret != RK_SUCCESS) {
+                        RK_LOGE("%s: EnableVqe(%d,%d) failed with %#x",
+                            __FUNCTION__, params->s32DevId, params->s32ChnIndex, ret);
+                        return RK_NULL;
+                    }
+                    ai_count = 0;
+                    RK_LOGI("AI VQE is Enabled");
+                } else {
+                    gAiExit = RK_TRUE;
+                }
+            }
+        }
     }
 
     if (params->s32DumpAlgo) {
@@ -1121,6 +1682,7 @@ void* getDataThread(void * ptr) {
             fclose(fp_gbs);
     }
 
+    params->s32GetStatus = 1;
     pthread_exit(NULL);
     return RK_NULL;
 }
@@ -1136,12 +1698,6 @@ void* commandThread(void * ptr) {
     RK_LOGI("test info : mute = %d, volume = %d", mute, params->s32SetVolume);
     RK_MPI_AI_SetMute(params->s32DevId, mute, &aFade);
     RK_MPI_AI_SetVolume(params->s32DevId, params->s32SetVolume);
-    if (params->s32SetTrackMode) {
-        RK_LOGI("test info : set track mode = %d", params->s32SetTrackMode);
-        RK_MPI_AI_SetTrackMode(params->s32DevId, (AUDIO_TRACK_MODE_E)params->s32SetTrackMode);
-        params->s32SetTrackMode = 0;
-    }
-
     if (params->s32GetVolume) {
         RK_S32 volume = 0;
         RK_MPI_AI_GetVolume(params->s32DevId, &volume);
@@ -1168,6 +1724,145 @@ void* commandThread(void * ptr) {
     return RK_NULL;
 }
 
+void* vqeThread(void * ptr) {
+    TEST_AI_CTX_S *params = reinterpret_cast<TEST_AI_CTX_S *>(ptr);
+    AI_VQE_CONFIG_S stAiVqeConfig, stAiVqeConfig2;
+    AI_VQE_MOD_ENABLE_S stAiVqeModEnable;
+    RK_S32 result;
+    int count = 0;
+
+    //When it is necessary to configure module switches separately, this interface needs to be called.
+    //By default, it can be ignored.
+    while (!gAiExit && !params->s32GetStatus) {
+        count++;
+        result = RK_MPI_AI_DisableVqe(params->s32DevId, params->s32ChnIndex);
+        if (result != RK_SUCCESS) {
+            RK_LOGE("%s: RK_MPI_AI_DisableVqe(%d,%d) failed with %#x",
+                __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+        }
+
+
+        if (count % 2 == 0) {
+            stAiVqeModEnable.bAec = RK_TRUE;
+            stAiVqeModEnable.bDtd = RK_TRUE;
+            stAiVqeModEnable.bHowling = RK_FALSE;
+            stAiVqeModEnable.bDoa = RK_FALSE;
+        } else {
+            stAiVqeModEnable.bAec = RK_FALSE;
+            stAiVqeModEnable.bDtd = RK_FALSE;
+            stAiVqeModEnable.bHowling = RK_TRUE;
+            stAiVqeModEnable.bDoa = RK_TRUE;
+        }
+
+            stAiVqeModEnable.bBf = RK_TRUE;
+            stAiVqeModEnable.bFastAec = RK_TRUE;
+            stAiVqeModEnable.bAes = RK_TRUE;
+            stAiVqeModEnable.bGsc = RK_TRUE;
+            stAiVqeModEnable.bAgc = RK_TRUE;
+            stAiVqeModEnable.bAnr = RK_TRUE;
+            stAiVqeModEnable.bNlp = RK_FALSE; //not support
+            stAiVqeModEnable.bDereverb = RK_TRUE;
+            stAiVqeModEnable.bCng = RK_TRUE;
+            stAiVqeModEnable.bDtd = RK_TRUE;
+        //When it is necessary to configure module switches separately, this interface needs to be called.
+        //By default, it can be ignored.
+        result = RK_MPI_AI_SetVqeModuleEnable(params->s32DevId, params->s32ChnIndex, &stAiVqeModEnable);
+        if (result != RK_SUCCESS) {
+            RK_LOGE("%s: RK_MPI_AI_SetVqeModuleEnable(%d,%d) failed with %#x",
+                __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+        }
+
+        result = RK_MPI_AI_EnableVqe(params->s32DevId, params->s32ChnIndex);
+        if (result != RK_SUCCESS) {
+            RK_LOGE("%s: EnableVqe(%d,%d) failed with %#x",
+                __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+        }
+
+        usleep(2000000);
+    }
+
+    return NULL;
+}
+
+void* sedThread(void * ptr) {
+    TEST_AI_CTX_S *params = reinterpret_cast<TEST_AI_CTX_S *>(ptr);
+    RK_S32 result;
+    int count = 0;
+    while (!gAiExit && !params->s32GetStatus) {
+        if (count % 2 == 0) {
+            if (params->s32AedEnable) {
+                result = RK_MPI_AI_EnableAed(params->s32DevId, params->s32ChnIndex);
+                if (result != RK_SUCCESS) {
+                    RK_LOGE("%s: EnableAed(%d,%d) failed with %#x",
+                        __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+                }
+            }
+
+            if (params->s32BcdEnable) {
+                result = RK_MPI_AI_DisableBcd(params->s32DevId, params->s32ChnIndex);
+                if (result != RK_SUCCESS) {
+                    RK_LOGE("%s: RK_MPI_AI_DisableBcd(%d,%d) failed with %#x",
+                        __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+                }
+            }
+
+            if (params->s32BuzEnable) {
+                result = RK_MPI_AI_EnableBuz(params->s32DevId, params->s32ChnIndex);
+                if (result != RK_SUCCESS) {
+                    RK_LOGE("%s: RK_MPI_AI_EnableBuz(%d,%d) failed with %#x",
+                        __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+                }
+            }
+
+            if (params->s32GbsEnable) {
+                result = RK_MPI_AI_DisableGbs(params->s32DevId, params->s32ChnIndex);
+                if (result != RK_SUCCESS) {
+                    RK_LOGE("%s: RK_MPI_AI_DisableGbs(%d,%d) failed with %#x",
+                        __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+                }
+            }
+        } else {
+            if (params->s32AedEnable) {
+                result = RK_MPI_AI_DisableAed(params->s32DevId, params->s32ChnIndex);
+                if (result != RK_SUCCESS) {
+                    RK_LOGE("%s: RK_MPI_AI_DisableAed(%d,%d) failed with %#x",
+                        __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+                }
+            }
+
+            if (params->s32BcdEnable) {
+                result = RK_MPI_AI_EnableBcd(params->s32DevId, params->s32ChnIndex);
+                if (result != RK_SUCCESS) {
+                    RK_LOGE("%s: EnableBcd(%d,%d) failed with %#x",
+                        __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+                }
+            }
+
+            if (params->s32BuzEnable) {
+                result = RK_MPI_AI_DisableBuz(params->s32DevId, params->s32ChnIndex);
+                if (result != RK_SUCCESS) {
+                    RK_LOGE("%s: RK_MPI_AI_DisableBuz(%d,%d) failed with %#x",
+                        __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+                }
+            }
+
+            if (params->s32GbsEnable) {
+                result = RK_MPI_AI_EnableBcd(params->s32DevId, params->s32ChnIndex);
+                if (result != RK_SUCCESS) {
+                    RK_LOGE("%s: RK_MPI_AI_EnableGbs(%d,%d) failed with %#x",
+                        __FUNCTION__, params->s32DevId, params->s32ChnIndex, result);
+                }
+            }
+
+        }
+
+        count++;
+        usleep(2000000);
+    }
+
+    return NULL;
+}
+
 static RK_S32 test_set_channel_params_ai(TEST_AI_CTX_S *params) {
     AUDIO_DEV aiDevId = params->s32DevId;
     AI_CHN aiChn = params->s32ChnIndex;
@@ -1176,10 +1871,14 @@ static RK_S32 test_set_channel_params_ai(TEST_AI_CTX_S *params) {
 
     memset(&pstParams, 0, sizeof(AI_CHN_PARAM_S));
     pstParams.enLoopbackMode = (AUDIO_LOOPBACK_MODE_E)params->s32LoopbackMode;
-    pstParams.s32UsrFrmDepth = 4;
+    pstParams.s32UsrFrmDepth = params->s32DevQueLen <= 0 ? 4 : params->s32DevQueLen;
+    pstParams.u32MapPtNumPerFrm = params->s32FrameLength;
+    pstParams.enSamplerate = (AUDIO_SAMPLE_RATE_E)params->s32SampleRate;
+    pstParams.s32SedQueLen = params->s32SedQueLen;
     result = RK_MPI_AI_SetChnParam(aiDevId, aiChn, &pstParams);
     if (result != RK_SUCCESS) {
-        RK_LOGE("ai set channel params, aiChn = %d", aiChn);
+        RK_LOGE("ai set channel params failed, aiChn = %d, max chn count %d",
+                 aiChn, AI_MAX_CHN_NUM);
         return RK_FAILURE;
     }
 
@@ -1188,14 +1887,19 @@ static RK_S32 test_set_channel_params_ai(TEST_AI_CTX_S *params) {
 
 RK_S32 unit_test_mpi_ai(TEST_AI_CTX_S *ctx) {
     RK_S32 i = 0;
-    TEST_AI_CTX_S params[AI_MAX_CHN_NUM];
-    pthread_t tidSend[AI_MAX_CHN_NUM];
-    pthread_t tidGet[AI_MAX_CHN_NUM];
-    pthread_t tidComand[AI_MAX_CHN_NUM];
+    TEST_AI_CTX_S params[AI_MAX_CHN_NUM] = {0};
+    pthread_t tidSend[AI_MAX_CHN_NUM] = {0};
+    pthread_t tidGet[AI_MAX_CHN_NUM] = {0};
+    pthread_t tidComand[AI_MAX_CHN_NUM] = {0};
+    pthread_t tidVqe[AI_MAX_CHN_NUM] = {0};
+    pthread_t tidSed[AI_MAX_CHN_NUM] = {0};
     RK_S32 result = RK_SUCCESS;
 
+    for (i = 0; i < ctx->s32ChnNum; i++)
+        memset(&(params[i]), 0, sizeof(TEST_AI_CTX_S));
+
     if (test_open_device_ai(ctx) != RK_SUCCESS) {
-        goto __FAILED;
+        return RK_FAILURE;
     }
 
     for (i = 0; i < ctx->s32ChnNum; i++) {
@@ -1213,9 +1917,34 @@ RK_S32 unit_test_mpi_ai(TEST_AI_CTX_S *ctx) {
             pthread_create(&tidSend[i], RK_NULL, sendDataThread, reinterpret_cast<void *>(&params[i]));
         pthread_create(&tidGet[i], RK_NULL, getDataThread, reinterpret_cast<void *>(&params[i]));
         pthread_create(&tidComand[i], RK_NULL, commandThread, reinterpret_cast<void *>(&params[i]));
+
+        if (params->s32VqeEnable == 3)
+            pthread_create(&tidVqe[i], RK_NULL, vqeThread, reinterpret_cast<void *>(&params[i]));
+
+        if (params->s32AedEnable == 2 || params->s32BcdEnable == 2 || params->s32BuzEnable == 2 || params->s32GbsEnable == 2)
+            pthread_create(&tidSed[i], RK_NULL, sedThread, reinterpret_cast<void *>(&params[i]));
+        if (ctx->s32ReloadEnable) {
+            if (params->s32VqeEnable)
+                pthread_create(&tidVqe[i], RK_NULL, vqeThread, reinterpret_cast<void *>(&params[i]));
+
+            if (params->s32AedEnable || params->s32BcdEnable || params->s32BuzEnable || params->s32GbsEnable)
+                pthread_create(&tidSed[i], RK_NULL, sedThread, reinterpret_cast<void *>(&params[i]));
+        }
     }
 
     for (i = 0; i < ctx->s32ChnNum; i++) {
+        if (params->s32AedEnable == 2 || params->s32BcdEnable == 2 || params->s32BuzEnable == 2 || params->s32GbsEnable == 2)
+            pthread_join(tidSed[i], RK_NULL);
+        if (params->s32VqeEnable == 3)
+            pthread_join(tidVqe[i], RK_NULL);
+
+        if (ctx->s32ReloadEnable) {
+            if (params->s32AedEnable || params->s32BcdEnable || params->s32BuzEnable || params->s32GbsEnable)
+                pthread_join(tidSed[i], RK_NULL);
+            if (params->s32VqeEnable)
+                pthread_join(tidVqe[i], RK_NULL);
+        }
+
         if (ctx->s32DataReadEnable)
             pthread_join(tidSend[i], RK_NULL);
         pthread_join(tidComand[i], RK_NULL);
@@ -1230,9 +1959,18 @@ RK_S32 unit_test_mpi_ai(TEST_AI_CTX_S *ctx) {
             goto __FAILED;
     }
 
+    result = RK_MPI_AI_Disable(params->s32DevId);
+    if (result != 0)
+        RK_LOGE("ai disable fail, reason = %X", result);
+
     return RK_SUCCESS;
 __FAILED:
+    for (i = 0; i < ctx->s32ChnNum; i++)
+        result = test_deinit_mpi_ai(&params[i]);
 
+    result = RK_MPI_AI_Disable(params->s32DevId);
+    if (result != 0)
+        RK_LOGE("ai disable fail, reason = %X", result);
     return RK_FAILURE;
 }
 
@@ -1264,13 +2002,20 @@ static void mpi_ai_test_show_options(const TEST_AI_CTX_S *ctx) {
     RK_PRINT("buz enable            : %d\n", ctx->s32BuzEnable);
     RK_PRINT("vqe gap duration (ms) : %d\n", ctx->s32VqeGapMs);
     RK_PRINT("vqe enable            : %d\n", ctx->s32VqeEnable);
+    RK_PRINT("get vqe result        : %d\n", ctx->s32VqeResult);
+    RK_PRINT("bcd NN model path     : %s\n", ctx->pBcdModelPath);
     RK_PRINT("vqe config file       : %s\n", ctx->pVqeCfgPath);
     RK_PRINT("dump algo pcm data    : %d\n", ctx->s32DumpAlgo);
+    RK_PRINT("dev queue len         : %d\n", ctx->s32DevQueLen);
+    RK_PRINT("sed queue len         : %d\n", ctx->s32SedQueLen);
+    RK_PRINT("fd get enable         : %d\n", ctx->s32FdGetEnable);
+    RK_PRINT("reload test eanble    : %d\n", ctx->s32ReloadEnable);
+    RK_PRINT("ai stream count       : %d\n", ctx->s32AiCount);
 }
 
 static const char *const usages[] = {
     "./rk_mpi_ai_test [--device_rate rate] [--device_ch ch] [--out_rate rate] [--out_ch ch] "
-                     "[--aed_enable] [--bcd_enable] [--buz_enable] [--vqe_enable] [--vqe_cfg]...",
+                     "[--aed_enable] [--bcd_enable] [--buz_enable] [--vqe_enable] [--vqe_cfg] [--vqe_result]...",
     NULL,
 };
 
@@ -1306,9 +2051,15 @@ int main(int argc, const char **argv) {
     ctx->s32GbsEnable       = 0;
     ctx->s32VqeGapMs        = 16;
     ctx->s32VqeEnable       = 0;
+    ctx->pBcdModelPath      = RK_NULL;
     ctx->pVqeCfgPath        = RK_NULL;
     ctx->s32LoopbackMode    = AUDIO_LOOPBACK_NONE;
     ctx->s32DumpAlgo        = 0;
+    ctx->s32DevQueLen       = 0;
+    ctx->s32SedQueLen       = 0;
+    ctx->s32FdGetEnable     = 1;
+    ctx->s32ReloadEnable    = 0;
+    ctx->s32AiCount         = 0;
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -1334,7 +2085,7 @@ int main(int argc, const char **argv) {
                     "the bit width of open sound card, range(8, 16, 24), default(16)", NULL, 0, 0),
         OPT_INTEGER('\0', "frame_length", &(ctx->s32FrameLength),
                     "the bytes size of output frame", NULL, 0, 0),
-        OPT_INTEGER('\0', "frame number", &(ctx->s32FrameNumber),
+        OPT_INTEGER('\0', "frame_number", &(ctx->s32FrameNumber),
                     "the max frame num in buf", NULL, 0, 0),
         OPT_STRING('\0', "sound_card_name", &(ctx->chCardName),
                     "the sound name for open sound card, default(NULL)", NULL, 0, 0),
@@ -1368,13 +2119,27 @@ int main(int argc, const char **argv) {
         OPT_INTEGER('\0', "vqe_gap", &(ctx->s32VqeGapMs),
                     "the vqe gap duration in milliseconds. only supports 16ms or 10ms. default(16).", NULL, 0, 0),
         OPT_INTEGER('\0', "vqe_enable", &(ctx->s32VqeEnable),
-                    "the vqe enable, 0:disable 1:enable. default(0).", NULL, 0, 0),
+                    "the vqe enable, 0:disable 1:enable 2:VqeModEnable. default(0).", NULL, 0, 0),
+        OPT_INTEGER('\0', "vqe_result", &(ctx->s32VqeResult),
+                    "get vqe result, 0:disable 1:enable. default(0).", NULL, 0, 0),
+        OPT_STRING('\0', "bcd_model", &(ctx->pBcdModelPath),
+                    "the bcd config file, default(NULL)", NULL, 0, 0),
         OPT_STRING('\0', "vqe_cfg", &(ctx->pVqeCfgPath),
                     "the vqe config file, default(NULL)", NULL, 0, 0),
         OPT_INTEGER('\0', "loopback_mode", &(ctx->s32LoopbackMode),
                     "configure the loopback mode during ai runtime", NULL, 0, 0),
         OPT_INTEGER('\0', "dump_algo", &(ctx->s32DumpAlgo),
                     "dump algorithm pcm data during ai runtime", NULL, 0, 0),
+        OPT_INTEGER('\0', "dev_queue_len", &(ctx->s32DevQueLen),
+                    "the dev queue len. default(0).", NULL, 0, 0),
+        OPT_INTEGER('\0', "sed_queue_len", &(ctx->s32SedQueLen),
+                    "the sed queue len. default(0).", NULL, 0, 0),
+        OPT_INTEGER('\0', "fd_get_enable", &(ctx->s32FdGetEnable),
+                    "the fd get enable, 0:disable 1:enable. default(0).", NULL, 0, 0),
+        OPT_INTEGER('\0', "reload_enable", &(ctx->s32ReloadEnable),
+                    "the reload test enable, 0:disable 1:enable. default(0).", NULL, 0, 0),
+        OPT_INTEGER('\0', "ai_count", &(ctx->s32AiCount),
+                    "ai stream count. can be any count. default(0)", NULL, 0, 0),
         OPT_END(),
     };
 
@@ -1396,6 +2161,9 @@ int main(int argc, const char **argv) {
         goto __FAILED;
     }
 
+    // setup the SIGINT to ctrl+c and handing de-init process
+    signal(SIGINT, sigterm_handler);
+
     RK_MPI_SYS_Init();
 
     for (i = 0; i < ctx->s32LoopCount; i++) {
@@ -1403,6 +2171,7 @@ int main(int argc, const char **argv) {
         ctx->s32BcdCount        = 0;
         ctx->s32BuzCount        = 0;
         ctx->s32GbsCount        = 0;
+        gAiExit = RK_FALSE;
         RK_LOGI("start running loop count  = %d", i);
         s32Ret = unit_test_mpi_ai(ctx);
         if (s32Ret != RK_SUCCESS) {

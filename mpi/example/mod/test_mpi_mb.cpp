@@ -45,6 +45,30 @@ typedef struct _rkTestMbCtx {
     RK_S32      ss2DmaType;
 } TEST_MB_CTX_S;
 
+RK_S32 test_viraddr(char *buf, int size) {
+    int i;
+    if (size < 2)
+        return 0;
+    buf[0] = 1;
+    buf[1] = 1;
+    for (i = 2; i < size; i++)
+        buf[i] = buf[i - 1] + buf[i - 2];
+
+    if ((buf[0] != 1) || (buf[1] != 1)) {
+        printf("viraddr error: b[0] = %d, buf[1] = %d\n", buf[0], buf[1]);
+        return -1;
+    }
+
+    for (i = 2; i < size; i++) {
+        if (buf[i] != (char)(buf[i - 1] + buf[i - 2])) {
+            printf("viraddr error: b[%d] = %d, b[%d] = %d, buf[%d] = %d\n",
+                i, buf[i], i - 1, buf[i - 1], i - 2, buf[i - 2]);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 RK_S32 unit_test_mpi_mb(const TEST_MB_CTX_S *pstCtx) {
     MB_POOL_CONFIG_S pstMbPoolCfg;
     std::vector<MB_BLK> vector;
@@ -114,6 +138,12 @@ RK_S32 unit_test_mpi_mb(const TEST_MB_CTX_S *pstCtx) {
                     RK_LOGE("get vaddr fail");
                     goto __FAILED;
                 }
+                if(test_viraddr((char *)virAddr, pstMbPoolCfg.u64MBSize)) {
+                    s32Ret = RK_ERR_MB_BUSY;
+                    RK_MPI_MB_ReleaseMB(mb);
+                    RK_LOGE("test vaddr fail");
+                    goto __FAILED;
+                }
                 RK_S32 fd = RK_MPI_MB_Handle2Fd(mb);
                 if (pstMbPoolCfg.enAllocType == MB_ALLOC_TYPE_DMA
                       && fd < 0) {
@@ -169,6 +199,7 @@ RK_S32 unit_test_mpi_mb(const TEST_MB_CTX_S *pstCtx) {
 
     return RK_SUCCESS;
 __FAILED:
+    pause();
     iter = vector.begin();
     for (; iter != vector.end(); ++iter) {
         RK_MPI_MB_ReleaseMB(*iter);

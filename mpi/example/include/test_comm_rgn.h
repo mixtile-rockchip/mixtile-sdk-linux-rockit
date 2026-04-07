@@ -60,6 +60,8 @@ RK_S32 TEST_RGN_LoadBmp(const RK_CHAR *filename, BITMAP_S *pstBitmap, PIXEL_FORM
 
 RK_S32 TEST_RGN_CreateBmp(RK_U32 u32Width, RK_U32 u32Height, PIXEL_FORMAT_E enBmpFmt, BITMAP_S *pstBitmap);
 
+RK_S32 TEST_RGN_GET_PIXFORMAT_INFO(PIXEL_FORMAT_E enPixelFmt, RK_U32 *pixeSize, RK_U32 *shiftValue);
+
 #ifdef __cplusplus
 #if __cplusplus
 }

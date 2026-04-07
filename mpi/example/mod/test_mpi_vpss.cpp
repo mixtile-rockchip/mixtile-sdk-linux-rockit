@@ -48,17 +48,28 @@ static void mpi_vpss_test_show_options(const TEST_VPSS_CTX_S *ctx) {
     RK_PRINT("input virtual height   : %d\n", ctx->s32SrcVirHeight);
     RK_PRINT("input compress mode    : %d\n", ctx->s32SrcCompressMode);
     RK_PRINT("input pixel format     : %d\n", ctx->s32SrcPixFormat);
+    RK_PRINT("input video format     : %d\n", ctx->s32SrcVideoFormat);
     RK_PRINT("output width           : %d\n", ctx->s32DstWidth);
     RK_PRINT("output height          : %d\n", ctx->s32DstHeight);
     RK_PRINT("output compress mode   : %d\n", ctx->s32DstCompressMode);
     RK_PRINT("output pixel format    : %d\n", ctx->s32DstPixFormat);
+    RK_PRINT("output video format     : %d\n", ctx->s32DstVideoFormat);
     RK_PRINT("fixed rotation         : %d\n", ctx->s32Rotation);
     RK_PRINT("any rotation angle     : %d\n", ctx->s32RotationEx);
     RK_PRINT("group mirror enable    : %d\n", ctx->s32GrpMirror);
     RK_PRINT("group flip enable      : %d\n", ctx->s32GrpFlip);
     RK_PRINT("chn mirror enable      : %d\n", ctx->s32Mirror);
     RK_PRINT("chn flip enable        : %d\n", ctx->s32Flip);
+    RK_PRINT("chn aspect ratio mode  : %d\n", ctx->s32AspectRatio);
     RK_PRINT("enable attach mb pool  : %d\n", ctx->bAttachPool);
+    RK_PRINT("enable share buffer    : %d\n", ctx->bShareBuffer);
+    RK_PRINT("share buffer width     : %d\n", ctx->u32BufferWidth);
+    RK_PRINT("share buffer height    : %d\n", ctx->u32BufferHeight);
+    RK_PRINT("get channel region luma: %d\n", ctx->bGetRegionLuma);
+    RK_PRINT("clean driver cache     : %d\n", ctx->bCleanCache);
+    RK_PRINT("chn interpolation algorithm : %d\n", ctx->u32InterpType);
+    RK_PRINT("cover and mosaic test  : %d\n", ctx->bCmscTest);
+    RK_PRINT("rgn test               : %d\n", ctx->bRgnTest);
 }
 
 RK_S32 main(int argc, const char **argv) {
@@ -78,8 +89,10 @@ RK_S32 main(int argc, const char **argv) {
     ctx.s32GrpCropRatio = 1000;
     ctx.s32ChnCropRatio = 1000;
     ctx.s32SrcCompressMode  = 0;
+    ctx.s32SrcVideoFormat   = 0;
     ctx.s32SrcPixFormat     = RK_FMT_YUV420SP;
     ctx.s32DstCompressMode  = 0;
+    ctx.s32DstVideoFormat   = 0;
     ctx.s32DstPixFormat     = RK_FMT_YUV420SP;
     ctx.s32GrpIndex         = 0;
     ctx.u32ChnDepth         = 8;
@@ -87,6 +100,9 @@ RK_S32 main(int argc, const char **argv) {
     ctx.s32DstChnRate       = -1;
     ctx.s32SrcGrpRate       = -1;
     ctx.s32DstGrpRate       = -1;
+    ctx.bGetRegionLuma      = RK_FALSE;
+    ctx.bCleanCache         = RK_FALSE;
+    ctx.u32InterpType       = RK_INTERP_DEFAULT;
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -98,7 +114,7 @@ RK_S32 main(int argc, const char **argv) {
         OPT_INTEGER('n', "loop_count", &(ctx.s32LoopCount),
                     "loop running count. default(1)", NULL, 0, 0),
         OPT_INTEGER('\0', "video_proc_dev_type", &(ctx.s32VProcDevType),
-                    "the device type of video process. default(0. 0 is GPU, 1 is RGA)", NULL, 0, 0),
+                    "the device type of video process. default(0. 0 is GPU, 1 is RGA, 2 is ISP, 3 is VPSS)", NULL, 0, 0),
         OPT_INTEGER('g', "group_count", &(ctx.s32GrpNum),
                     "the count of vpss group. default(1).", NULL, 0, 0),
         OPT_INTEGER('c', "channel_count", &(ctx.s32ChnNum),
@@ -121,6 +137,8 @@ RK_S32 main(int argc, const char **argv) {
                     "src virtual height. e.g.(1080). default(0)", NULL, 0, 0),
         OPT_INTEGER('m', "src_compress", &(ctx.s32SrcCompressMode),
                     "src compress mode. default(0).", NULL, 0, 0),
+        OPT_INTEGER('v', "src_video_format", &(ctx.s32SrcVideoFormat),
+                    "src video format. default(0. 0 is Line, 3 is Tile4x4).", NULL, 0, 0),
         OPT_INTEGER('f', "src_format", &(ctx.s32SrcPixFormat),
                     "src pixel format. default(0. 0 is NV12).", NULL, 0, 0),
         OPT_INTEGER('W', "dst_width", &(ctx.s32DstWidth),
@@ -129,6 +147,8 @@ RK_S32 main(int argc, const char **argv) {
                     "dst height. e.g.(1080). <required>", NULL, 0, 0),
         OPT_INTEGER('M', "dst_compress", &(ctx.s32DstCompressMode),
                     "dst compress mode. default(0).", NULL, 0, 0),
+        OPT_INTEGER('V', "dst_video_format", &(ctx.s32DstVideoFormat),
+                    "dst video format. default(0. 0 is Line, 3 is Tile4x4).", NULL, 0, 0),
         OPT_INTEGER('F', "dst_format", &(ctx.s32DstPixFormat),
                     "dst pixel format. default(0. 0 is NV12).", NULL, 0, 0),
         OPT_INTEGER('r', "rotation", &(ctx.s32Rotation),
@@ -151,6 +171,8 @@ RK_S32 main(int argc, const char **argv) {
                     "picture mirror, default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "chn_flip", &(ctx.s32Flip),
                     "picture flip, default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "chn_aspect_ratio", &(ctx.s32AspectRatio),
+                    "picture aspect ratio, default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "src_chn_rate", &(ctx.s32SrcChnRate),
                     "src vpss channel frame rate, default(-1)", NULL, 0, 0),
         OPT_INTEGER('\0', "dst_chn_rate", &(ctx.s32DstChnRate),
@@ -159,6 +181,26 @@ RK_S32 main(int argc, const char **argv) {
                     "src vpss group frame rate, default(-1)", NULL, 0, 0),
         OPT_INTEGER('\0', "dst_grp_rate", &(ctx.s32DstGrpRate),
                     "dst vpss group frame rate, default(-1)", NULL, 0, 0),
+        OPT_INTEGER('\0', "enable_share_buffer", &(ctx.bShareBuffer),
+                    "enable share buffer, default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "buffer_width", &(ctx.u32BufferWidth),
+                    "share buffer width, default(dst_width)", NULL, 0, 0),
+        OPT_INTEGER('\0', "buffer_height", &(ctx.u32BufferHeight),
+                    "share buffer height, default(dst_height * channel_count)", NULL, 0, 0),
+        OPT_INTEGER('\0', "color_gamut", &(ctx.s32SrcColorGamut),
+                    "src vpss color gamut default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "quant_range", &(ctx.s32SrcQuantRange),
+                    "dst vpss quant_range, default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "get_region_luma", &(ctx.bGetRegionLuma),
+                    "enable get channel region luma or not, default(0), 0: RK_FALSE, 1: RK_TRUE", NULL, 0, 0),
+        OPT_INTEGER('\0', "clean_cache", &(ctx.bCleanCache),
+                    "clean driver cache, default(0), 0: RK_FALSE, 1: RK_TRUE", NULL, 0, 0),
+        OPT_INTEGER('\0', "chn_interp_type", &(ctx.u32InterpType),
+                    "channel interpolation algorithm, default(0), 0: default, 2: bi-linear, 3: average", NULL, 0, 0),
+        OPT_INTEGER('\0', "cmsc_test", &(ctx.bCmscTest),
+                    "cover and mosaic test, default(0), 0: RK_FALSE, 1: RK_TRUE", NULL, 0, 0),
+        OPT_INTEGER('\0', "rgn_test", &(ctx.bRgnTest),
+                    "rgn test, default(0), 0: RK_FALSE, 1: RK_TRUE", NULL, 0, 0),
         OPT_END(),
     };
 
@@ -177,6 +219,13 @@ RK_S32 main(int argc, const char **argv) {
         argparse_usage(&argparse);
         return RK_FAILURE;
     }
+
+    /*
+     * if src vir width or src vir height are not configured,
+     * set src vir width with src width, set src vir height with src height.
+     */
+    ctx.s32SrcVirWidth = ctx.s32SrcVirWidth == 0 ? ctx.s32SrcWidth : ctx.s32SrcVirWidth;
+    ctx.s32SrcVirHeight = ctx.s32SrcVirHeight == 0 ? ctx.s32SrcHeight : ctx.s32SrcVirHeight;
 
     s32Ret = RK_MPI_SYS_Init();
     if (s32Ret != RK_SUCCESS) {

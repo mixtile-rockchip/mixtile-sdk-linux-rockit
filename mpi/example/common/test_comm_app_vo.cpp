@@ -24,6 +24,7 @@
 
 #include "test_comm_app_vo.h"
 #include "test_comm_vo.h"
+#include "string.h"
 
 RK_S32 TEST_COMM_APP_VO_Start(TEST_VO_CFG_S *pstCfg) {
     VO_PUB_ATTR_S VoPubAttr;

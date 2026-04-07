@@ -14,10 +14,7 @@
  * limitations under the License.
  *
  */
-#include <cstdio>
-#include <cerrno>
-#include <cstring>
-#include <cstdlib>
+#include <string.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <sys/stat.h>
@@ -28,6 +25,8 @@
 #include "rk_mpi_mb.h"
 #include "rk_mpi_venc.h"
 #include "rk_mpi_cal.h"
+#include "rk_mpi_ivs.h"
+#include "rk_comm_ivs.h"
 
 #include "test_comm_argparse.h"
 #include "test_comm_imgproc.h"
@@ -37,7 +36,14 @@
 #define MAX_TIME_OUT_MS          20
 #define TEST_RC_MODE             0
 #define TEST_CROP_PARAM_CHANGE   0
-#define MAX_PACKET_NUM           16
+#define COMBO_START_CHN 4
+
+struct combo_th {
+    pthread_t th;
+    RK_BOOL run;
+    RK_S32 chn;
+    const char *dstFilePath;
+};
 
 typedef struct _rkMpiVENCCtx {
     const char     *srcFileUri;
@@ -48,8 +54,10 @@ typedef struct _rkMpiVENCCtx {
     RK_U32          u32srcVirHeight;
     RK_S32          s32LoopCount;
     RK_U32          u32ChnIndex;
+    RK_U32          u32ChnStart;
     RK_U32          u32ChNum;
     RK_U32          u32SrcPixFormat;
+    RK_U32          u32SrcVideoFormat;
     RK_U32          u32DstCodec;
     RK_U32          u32BufferSize;
     RK_U32          u32StreamSize;
@@ -59,14 +67,11 @@ typedef struct _rkMpiVENCCtx {
     RK_U32          u32BitRateKbMin;
     RK_U32          u32GopSize;
     RK_U32          u32RoiTestCount;
+    RK_U32          u32JpegRoiTestCount;
     RK_U32          u32FixQp;
     RK_U32          u32DeBreath;
     RK_U32          u32StatTime;
-    RK_U32          u32OneStreamBuffer;
-    RK_U32          u32Profile;
     RK_S32          s32SnapPicCount;
-    RK_S32          s32FrameRateIn;
-    RK_S32          s32FrameRateOut;
     RK_U32          u32SliceMode;
     RK_U32          u32SliceSize;
     RK_BOOL         threadExit;
@@ -82,22 +87,281 @@ typedef struct _rkMpiVENCCtx {
     RK_BOOL    bFrmLost;
     RK_BOOL    bIntraRefresh;
     RK_BOOL    bHierarchicalQp;
-    RK_BOOL    bCuPrediction;
-    RK_BOOL    bSkipBias;
     RK_BOOL    bMjpegParam;
     RK_BOOL    bMjpegRcParam;
     RK_BOOL    bForceIdr;
     RK_BOOL    bFullRange;
     RK_BOOL    bSendFrameEx;
     RK_BOOL    bQpmap;
-    RK_BOOL    bRefParam;
+    RK_BOOL    bMotionDeblur;
+    RK_BOOL    bMotionStaticSwitch;
     MB_POOL    vencPoolInput;
     MB_POOL    vencPoolOutput[VENC_MAX_CHN_NUM];
     RK_BOOL    bAttachPool;
-    RK_BOOL    bPerformance;
-    RK_BOOL    bSliceSplit;
+    RK_BOOL    bRefBufShare;
+    FILE      *fp_ivs_result;
+    RK_S32     s32IvsChn;
+    RK_BOOL    bIvs;
+    RK_BOOL    bSao;
+    RK_BOOL    bGetStream;
+    RK_BOOL    bSvcEnable;
+    RK_BOOL    bSvc3Enable;
+    RK_U32     u32Svc3Mode;
     RK_U32     u32SceneMode;
+    RK_BOOL    bSliceSplit;
+    RK_S32     s32ThreshSad;
+    RK_S32     s32ThreshMove;
+    RK_S32     s32SwitchSad;
+    RK_S32     s32SquarePct;
+    RK_U32     u32JpegSplit;
+    RK_BOOL    bQbias;
+    RK_U32     u32FilterStrengthI;
+    RK_U32     u32FilterStrengthP;
+    RK_U32     u32MotionDeblurStrength;
+    RK_U32     u32CuDqp;
+    RK_U32     u32AntiRing;
+    RK_U32     u32AntiLine;
+    RK_U32     u32Lambda;
+    RK_BOOL    bCombo;
+    RK_U32     u32Switch;
+    RK_S32     s32PskipNum;
+    RK_S32     s32PskipInterval;
+    RK_BOOL    bIvsCombo;
+    pthread_t  ivsThread;
+    RK_U32     u32Speed;
+    RK_BOOL    bPerformance;
 } TEST_VENC_CTX_S;
+
+static struct combo_th g_combo_th[8];
+
+static RK_U64 venc_TEST_COMM_GetNowUs() {
+    struct timespec time = {0, 0};
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    return (RK_U64)time.tv_sec * 1000000 + (RK_U64)time.tv_nsec / 1000; /* microseconds */
+}
+
+static void *ivs_combo_get_result(void *pArgs) {
+    TEST_VENC_CTX_S *pstCtx = (TEST_VENC_CTX_S *)(pArgs);
+    RK_S32 s32FrameCount  = 0;
+    RK_S32 s32Ret;
+
+    while (pstCtx->bIvsCombo) {
+        IVS_RESULT_INFO_S stResults;
+        memset(&stResults, 0, sizeof(IVS_RESULT_INFO_S));
+        s32Ret = RK_MPI_IVS_GetResults(pstCtx->s32IvsChn, &stResults, -1);
+        if (s32Ret == RK_SUCCESS) {
+            if (stResults.s32ResultNum == 1) {
+                int x = RK_ALIGN(pstCtx->u32SrcWidth / 8 / 8, 4) / 4;
+                int y = RK_ALIGN(pstCtx->u32SrcHeight / 8, 4) / 4;
+                int bit = pstCtx->u32SrcWidth / 8 / 4;
+                fprintf(pstCtx->fp_ivs_result, "Frame %d, MD u32Square: %u\n", s32FrameCount, stResults.pstResults->stMdInfo.u32Square);
+                printf("Frame %d, MD u32Square: %u\n", s32FrameCount, stResults.pstResults->stMdInfo.u32Square);
+                if (stResults.pstResults->stMdInfo.pData) {
+                    for (int n = 0; n < x * 8; n++)
+                        fprintf(pstCtx->fp_ivs_result, "-");
+                    fprintf(pstCtx->fp_ivs_result, "\n");
+                    for (int j = 0; j < y; j++) {
+                        int cnt = 0;
+                        for (int i = 0; i < x; i++) {
+                            for (int k = 0; k < 8 && cnt < bit; k++) {
+                                if (stResults.pstResults->stMdInfo.pData[j * 64 + i] & (1 << k))
+                                    fprintf(pstCtx->fp_ivs_result, "1");
+                                else
+                                    fprintf(pstCtx->fp_ivs_result, "0");
+                                cnt++;
+                                if (cnt >= bit)
+                                    break;
+                            }
+                        }
+                        fprintf(pstCtx->fp_ivs_result, "\n");
+                    }
+                    for (int n = 0; n < x * 8; n++)
+                        fprintf(pstCtx->fp_ivs_result, "-");
+                    fprintf(pstCtx->fp_ivs_result, "\n");
+                    fprintf(pstCtx->fp_ivs_result, "MD u32RectNum: %u\n", stResults.pstResults->stMdInfo.u32RectNum);
+                    printf("MD u32RectNum: %u\n", stResults.pstResults->stMdInfo.u32RectNum);
+                    for (unsigned int i = 0; i < stResults.pstResults->stMdInfo.u32RectNum; i++) {
+                        fprintf(pstCtx->fp_ivs_result, "%d: [%d, %d, %d, %d]\n", i,
+                                stResults.pstResults->stMdInfo.stRect[i].s32X,
+                                stResults.pstResults->stMdInfo.stRect[i].s32Y,
+                                stResults.pstResults->stMdInfo.stRect[i].u32Width,
+                                stResults.pstResults->stMdInfo.stRect[i].u32Height);
+                        printf("%d: [%d, %d, %d, %d]\n", i,
+                               stResults.pstResults->stMdInfo.stRect[i].s32X,
+                               stResults.pstResults->stMdInfo.stRect[i].s32Y,
+                               stResults.pstResults->stMdInfo.stRect[i].u32Width,
+                               stResults.pstResults->stMdInfo.stRect[i].u32Height);
+                    }
+                }
+                fprintf(pstCtx->fp_ivs_result, "od flag: %d\n", stResults.pstResults->stOdInfo.u32Flag);
+                fsync(fileno(pstCtx->fp_ivs_result));
+            }
+            RK_MPI_IVS_ReleaseResults(pstCtx->s32IvsChn, &stResults);
+        } else {
+            RK_LOGE("RK_MPI_IVS_GetResults fail %x", s32Ret);
+        }
+        s32FrameCount++;
+    }
+
+    pthread_exit(NULL);
+}
+
+static RK_S32 create_ivs(TEST_VENC_CTX_S *ctx) {
+    RK_S32 s32Ret;
+    IVS_CHN_ATTR_S attr;
+    memset(&attr, 0, sizeof(attr));
+    attr.enMode = IVS_MODE_MD_OD;
+    attr.u32PicWidth = ctx->u32SrcWidth;
+    attr.u32PicHeight = ctx->u32SrcHeight;
+    attr.u32MaxWidth = ctx->u32SrcWidth;
+    attr.u32MaxHeight = ctx->u32SrcHeight;
+    attr.enPixelFormat = (PIXEL_FORMAT_E)ctx->u32SrcPixFormat;
+    attr.s32Gop = 30;
+    attr.bSmearEnable = RK_FALSE;
+    attr.bWeightpEnable = RK_TRUE;
+    attr.bMDEnable = RK_TRUE;
+    attr.s32MDInterval = 1;
+    attr.bMDNightMode = RK_FALSE;
+    attr.u32MDSensibility = 1;
+    attr.bODEnable = RK_TRUE;
+    attr.s32ODInterval = 1;
+    attr.s32ODPercent = 7;
+    s32Ret = RK_MPI_IVS_CreateChn(ctx->s32IvsChn, &attr);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("ivs create chn failed.");
+        return s32Ret;
+    }
+    if (ctx->bIvsCombo) {
+        IVS_COMBO_ATTR_S stComboAttr;
+        memset(&stComboAttr, 0, sizeof(stComboAttr));
+        stComboAttr.bEnable = RK_TRUE;
+        stComboAttr.s32ChnId = ctx->u32ChnStart;
+        s32Ret = RK_MPI_IVS_SetComboAttr(ctx->s32IvsChn, &stComboAttr);
+        if (s32Ret != RK_SUCCESS) {
+            RK_LOGE("ivs set combo attr failed.");
+            return s32Ret;
+        }
+        pthread_create(&ctx->ivsThread, 0, ivs_combo_get_result, (void *)ctx);
+    }
+    return s32Ret;
+}
+
+static RK_S32 destroy_ivs(TEST_VENC_CTX_S *ctx) {
+    if (ctx->bIvsCombo) {
+        ctx->bIvsCombo = RK_FALSE;
+        pthread_join(ctx->ivsThread, NULL);
+    }
+    RK_MPI_IVS_DestroyChn(ctx->s32IvsChn);
+    return RK_SUCCESS;
+}
+
+static void *venc_jpeg_get_packet(void *arg) {
+    RK_S32 s32Ret = RK_SUCCESS;
+    VENC_STREAM_S stFrame;
+    memset(&stFrame, 0, sizeof(VENC_STREAM_S));
+    stFrame.pstPack = (VENC_PACK_S *)(malloc(sizeof(VENC_PACK_S)));
+    struct combo_th *combo_th = (struct combo_th*)arg;
+    RK_S32 s32ChnId = combo_th->chn;
+    RK_S32 loopCount = 0;
+
+    while (combo_th->run) {
+        s32Ret = RK_MPI_VENC_GetStream(s32ChnId, &stFrame, 1000);
+        if (s32Ret == RK_SUCCESS) {
+            if (combo_th->dstFilePath != RK_NULL) {
+                char filename[128];
+                FILE *fp;
+                snprintf(filename, sizeof(filename), "%s/venc_ch%d_%d.jpg", combo_th->dstFilePath, s32ChnId, loopCount);
+                fp = fopen(filename, "wb");
+                if (fp) {
+                    RK_VOID *pData = RK_MPI_MB_Handle2VirAddr(stFrame.pstPack->pMbBlk);
+                    fwrite(pData, 1, stFrame.pstPack->u32Len, fp);
+                    fflush(fp);
+                    fclose(fp);
+                }
+            }
+            RK_U64 nowUs = venc_TEST_COMM_GetNowUs();
+
+            RK_LOGD("chn:%d, loopCount:%d enc->seq:%d wd:%d pts=%lld delay=%lldus", s32ChnId, loopCount,
+                    stFrame.u32Seq, stFrame.pstPack->u32Len,
+                    stFrame.pstPack->u64PTS,
+                    nowUs - stFrame.pstPack->u64PTS);
+            s32Ret = RK_MPI_VENC_ReleaseStream(s32ChnId, &stFrame);
+            if (s32Ret != RK_SUCCESS) {
+                RK_LOGE("RK_MPI_VENC_ReleaseStream fail %x", s32Ret);
+            }
+            loopCount++;
+        } else {
+            // RK_LOGE("RK_MPI_VENC_GetChnFrame fail %x", s32Ret);
+        }
+    }
+    pthread_exit(NULL);
+}
+
+static RK_S32 create_venc_combo(TEST_VENC_CTX_S *ctx, RK_U32 u32Ch, RK_U32 s32ComboChnId) {
+    VENC_CHN_ATTR_S stAttr;
+    VENC_RECV_PIC_PARAM_S stRecvParam;
+    VENC_CHN_BUF_WRAP_S stVencChnBufWrap;
+    memset(&stAttr, 0, sizeof(VENC_CHN_ATTR_S));
+    memset(&stRecvParam, 0, sizeof(VENC_RECV_PIC_PARAM_S));
+    memset(&stVencChnBufWrap, 0, sizeof(stVencChnBufWrap));
+
+    stAttr.stVencAttr.enType = RK_VIDEO_ID_JPEG;
+    stAttr.stVencAttr.enPixelFormat = (PIXEL_FORMAT_E)ctx->u32SrcPixFormat;
+    stAttr.stVencAttr.u32PicWidth = ctx->u32SrcWidth;
+    stAttr.stVencAttr.u32PicHeight = ctx->u32SrcHeight;
+    stAttr.stVencAttr.u32VirWidth = ctx->u32srcVirWidth;
+    stAttr.stVencAttr.u32VirHeight = ctx->u32srcVirHeight;
+    stAttr.stVencAttr.u32StreamBufCnt = 1;
+    stAttr.stVencAttr.u32BufSize = ctx->u32SrcWidth * ctx->u32SrcHeight * 3 / 2;
+
+    if (stAttr.stVencAttr.enType == RK_VIDEO_ID_JPEG) {
+        stAttr.stVencAttr.stAttrJpege.bSupportDCF = RK_FALSE;
+        stAttr.stVencAttr.stAttrJpege.stMPFCfg.u8LargeThumbNailNum = 0;
+        stAttr.stVencAttr.stAttrJpege.enReceiveMode = VENC_PIC_RECEIVE_SINGLE;
+    }
+
+    RK_MPI_VENC_CreateChn(u32Ch, &stAttr);
+
+    stVencChnBufWrap.bEnable = RK_FALSE;
+    RK_MPI_VENC_SetChnBufWrapAttr(u32Ch, &stVencChnBufWrap);
+
+    stRecvParam.s32RecvPicNum = -1;
+    RK_MPI_VENC_StartRecvFrame(u32Ch, &stRecvParam);
+
+    VENC_COMBO_ATTR_S stComboAttr;
+    memset(&stComboAttr, 0, sizeof(VENC_COMBO_ATTR_S));
+    stComboAttr.bEnable = RK_TRUE;
+    stComboAttr.s32ChnId = s32ComboChnId;
+    RK_MPI_VENC_SetComboAttr(u32Ch, &stComboAttr);
+
+    VENC_JPEG_PARAM_S stJpegParam;
+    memset(&stJpegParam, 0, sizeof(stJpegParam));
+    stJpegParam.u32Qfactor = 77;
+    RK_MPI_VENC_SetJpegParam(u32Ch, &stJpegParam);
+
+    g_combo_th[u32Ch].run = RK_TRUE;
+    g_combo_th[u32Ch].chn = u32Ch;
+    g_combo_th[u32Ch].dstFilePath = ctx->dstFilePath;
+    pthread_create(&g_combo_th[u32Ch].th, NULL, venc_jpeg_get_packet, &g_combo_th[u32Ch]);
+
+    return RK_SUCCESS;
+}
+
+static RK_S32 destroy_venc_combo(TEST_VENC_CTX_S *ctx, RK_U32 u32Ch) {
+    RK_S32 s32Ret = RK_SUCCESS;
+    g_combo_th[u32Ch].run = RK_FALSE;
+    pthread_join(g_combo_th[u32Ch].th, NULL);
+    s32Ret = RK_MPI_VENC_StopRecvFrame(u32Ch);
+    if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
+    }
+    RK_LOGE("destroy enc chn:%d", u32Ch);
+    s32Ret = RK_MPI_VENC_DestroyChn(u32Ch);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("RK_MPI_VDEC_DestroyChn fail %x", s32Ret);
+    }
+    return RK_SUCCESS;
+}
 
 static RK_S32 read_with_pixel_width(RK_U8 *pBuf, RK_U32 u32Width, RK_U32 u32VirHeight,
                                      RK_U32 u32VirWidth, RK_U32 u32PixWidth, FILE *fp) {
@@ -127,6 +391,7 @@ static RK_S32 read_image(RK_U8 *pVirAddr, RK_U32 u32Width, RK_U32 u32Height,
     RK_U8 *pBufv = pBufu + u32VirWidth * u32VirHeight / 4;
 
     switch (u32PixFormat) {
+        case RK_FMT_YUV420P:
         case RK_FMT_YUV420SP: {
             for (u32Row = 0; u32Row < u32VirHeight; u32Row++) {
                 u32ReadSize = fread(pBufy + u32Row * u32VirWidth, 1, u32Width, fp);
@@ -142,7 +407,24 @@ static RK_S32 read_image(RK_U8 *pVirAddr, RK_U32 u32Width, RK_U32 u32Height,
                 }
             }
         } break;
-        case RK_FMT_YUV444SP:
+
+        case RK_FMT_YUV422P:
+        case RK_FMT_YUV422SP: {
+            for (u32Row = 0; u32Row < u32VirHeight; u32Row++) {
+                u32ReadSize = fread(pBufy + u32Row * u32VirWidth, 1, u32Width, fp);
+                if (u32ReadSize != u32Width) {
+                     return RK_FAILURE;
+                }
+            }
+
+            for (u32Row = 0; u32Row < u32VirHeight; u32Row++) {
+                u32ReadSize = fread(pBufu + u32Row * u32VirWidth, 1, u32Width, fp);
+                if (u32ReadSize != u32Width) {
+                    return RK_FAILURE;
+                }
+            }
+        } break;
+
         case RK_FMT_RGB888:
         case RK_FMT_BGR888: {
             s32Ret = read_with_pixel_width(pBufy, u32Width, u32VirHeight, u32VirWidth, 3, fp);
@@ -170,35 +452,8 @@ __FAILED:
     return RK_ERR_VENC_ILLEGAL_PARAM;
 }
 
-static RK_S32 venc_set_one_stream_buffer(const TEST_VENC_CTX_S *ctx) {
-    VENC_PARAM_MOD_S stModParam;
-
-    switch (ctx->u32DstCodec) {
-      case RK_VIDEO_ID_AVC:
-        stModParam.enVencModType = MODTYPE_H264E;
-        stModParam.stH264eModParam.u32OneStreamBuffer = ctx->u32OneStreamBuffer;
-        RK_MPI_VENC_SetModParam(&stModParam);
-      break;
-      case RK_VIDEO_ID_HEVC:
-        stModParam.enVencModType = MODTYPE_H265E;
-        stModParam.stH265eModParam.u32OneStreamBuffer = ctx->u32OneStreamBuffer;
-        RK_MPI_VENC_SetModParam(&stModParam);
-      break;
-      case RK_VIDEO_ID_JPEG:
-      case RK_VIDEO_ID_MJPEG:
-        stModParam.enVencModType = MODTYPE_JPEGE;
-        stModParam.stJpegeModParam.u32OneStreamBuffer = ctx->u32OneStreamBuffer;
-        RK_MPI_VENC_SetModParam(&stModParam);
-      break;
-      default:
-      break;
-    }
-
-    return RK_SUCCESS;
-}
-
 void* venc_force_idr(void *pArgs) {
-    TEST_VENC_CTX_S *pstCtx     = reinterpret_cast<TEST_VENC_CTX_S *>(pArgs);
+    TEST_VENC_CTX_S *pstCtx     = (TEST_VENC_CTX_S *)(pArgs);
     RK_U32           u32Ch      = pstCtx->u32ChnIndex;
 
     while (!pstCtx->threadExit) {
@@ -210,14 +465,20 @@ void* venc_force_idr(void *pArgs) {
 }
 
 void* venc_get_stream(void *pArgs) {
-    TEST_VENC_CTX_S *pstCtx     = reinterpret_cast<TEST_VENC_CTX_S *>(pArgs);
-    char            *pData      = RK_NULL;
+    TEST_VENC_CTX_S *pstCtx     = (TEST_VENC_CTX_S *)(pArgs);
+    void            *pData      = RK_NULL;
     RK_S32           s32Ret     = RK_SUCCESS;
     FILE            *fp         = RK_NULL;
     char             name[256]  = {0};
     RK_U32           u32Ch      = pstCtx->u32ChnIndex;
     RK_S32           s32StreamCnt = 0;
     VENC_STREAM_S    stFrame;
+    RK_U32           u32SrcWidth, u32SrcHeight, u32SrcVirWidth, u32SrcVirHeight;
+
+    u32SrcWidth = pstCtx->u32SrcWidth;
+    u32SrcHeight = pstCtx->u32SrcHeight;
+    u32SrcVirWidth = pstCtx->u32srcVirWidth;
+    u32SrcVirHeight = pstCtx->u32srcVirHeight;
 
     if (pstCtx->dstFilePath != RK_NULL) {
         mkdir(pstCtx->dstFilePath, 0777);
@@ -231,47 +492,39 @@ void* venc_get_stream(void *pArgs) {
             return RK_NULL;
         }
     }
-    if (pstCtx->u32OneStreamBuffer) {
-        stFrame.pstPack = reinterpret_cast<VENC_PACK_S *>(malloc(sizeof(VENC_PACK_S)));
-    } else {
-        stFrame.pstPack = reinterpret_cast<VENC_PACK_S *>(malloc(MAX_PACKET_NUM * sizeof(VENC_PACK_S)));
-    }
+    stFrame.pstPack = (VENC_PACK_S *)(malloc(sizeof(VENC_PACK_S)));
 
     while (!pstCtx->threadExit) {
-        if (pstCtx->u32OneStreamBuffer) {
-            stFrame.u32PackCount = 1;
-        } else {
-            stFrame.u32PackCount = MAX_PACKET_NUM;
+        if (pstCtx->u32Switch && (s32StreamCnt + 1) % pstCtx->u32Switch == 0) {
+            VENC_CHN_ATTR_S stAttr;
+            memset(&stAttr, 0, sizeof(stAttr));
+            RK_MPI_VENC_GetChnAttr(u32Ch, &stAttr);
+            if (stAttr.stVencAttr.u32PicWidth == u32SrcWidth) {
+                pstCtx->u32SrcWidth = u32SrcWidth / 2;
+                pstCtx->u32SrcHeight = u32SrcHeight / 2;
+                pstCtx->u32srcVirWidth = u32SrcVirWidth / 2;
+                pstCtx->u32srcVirHeight = u32SrcVirHeight / 2;
+            } else {
+                pstCtx->u32SrcWidth = u32SrcWidth;
+                pstCtx->u32SrcHeight = u32SrcHeight;
+                pstCtx->u32srcVirWidth = u32SrcVirWidth;
+                pstCtx->u32srcVirHeight = u32SrcVirHeight;
+            }
+            stAttr.stVencAttr.u32PicWidth = pstCtx->u32SrcWidth;
+            stAttr.stVencAttr.u32PicHeight = pstCtx->u32SrcHeight;
+            stAttr.stVencAttr.u32VirWidth = pstCtx->u32srcVirWidth;
+            stAttr.stVencAttr.u32VirHeight = pstCtx->u32srcVirHeight;
+            RK_MPI_VENC_SetChnAttr(u32Ch, &stAttr);
+
         }
         s32Ret = RK_MPI_VENC_GetStream(u32Ch, &stFrame, -1);
         if (s32Ret >= 0) {
             s32StreamCnt++;
-            if (pstCtx->u32OneStreamBuffer) {  // simple pkt
-                for (RK_U32 i = 0; i < stFrame.pstPack->u32DataNum; i++) {
-                    RK_LOGD("get chn %d stream %d index %d type %d offset %d lenth %d", u32Ch, s32StreamCnt, i,
-                             stFrame.pstPack->stPackInfo[i].u32PackType,
-                             stFrame.pstPack->stPackInfo[i].u32PackOffset,
-                             stFrame.pstPack->stPackInfo[i].u32PackLength);
-                }
-                if (pstCtx->dstFilePath != RK_NULL) {
-                    pData = (char *)RK_MPI_MB_Handle2VirAddr(stFrame.pstPack->pMbBlk);
-                    fwrite(pData, 1, stFrame.pstPack->u32Len, fp);
-                    fflush(fp);
-                }
-            } else {  // multi pkt
-                for (RK_U32 i = 0; i < stFrame.u32PackCount; i++) {
-                    RK_LOGD("get chn(%d) stream(%d) packet(%d) eoi(%d) type(%d) offset(%d) lenth(%d)",
-                             u32Ch, s32StreamCnt, i,
-                             stFrame.pstPack[i].bFrameEnd,
-                             stFrame.pstPack[i].DataType,
-                             stFrame.pstPack[i].u32Offset,
-                             stFrame.pstPack[i].u32Len);
-                    if (pstCtx->dstFilePath != RK_NULL) {
-                        pData = (char *)RK_MPI_MB_Handle2VirAddr(stFrame.pstPack[i].pMbBlk);
-                        fwrite(pData + stFrame.pstPack[i].u32Offset, 1, stFrame.pstPack[i].u32Len, fp);
-                        fflush(fp);
-                    }
-                }
+            RK_LOGD("get chn %d stream %d", u32Ch, s32StreamCnt);
+            if (pstCtx->dstFilePath != RK_NULL) {
+                pData = RK_MPI_MB_Handle2VirAddr(stFrame.pstPack->pMbBlk);
+                fwrite(pData, 1, stFrame.pstPack->u32Len, fp);
+                fflush(fp);
             }
             RK_MPI_VENC_ReleaseStream(u32Ch, &stFrame);
             if (stFrame.pstPack->bStreamEnd == RK_TRUE) {
@@ -282,7 +535,7 @@ void* venc_get_stream(void *pArgs) {
              if (pstCtx->threadExit) {
                 break;
              }
-             RK_LOGE("chn(%d) get stream err(0x%x)", u32Ch, s32Ret);
+
              usleep(1000llu);
         }
     }
@@ -322,7 +575,7 @@ void h265_set_qpmap_64x64(RK_S16 *dst, RK_S16 *src, RK_S32 w, RK_S32 h) {
 }
 
 void* venc_send_frame(void *pArgs) {
-    TEST_VENC_CTX_S     *pstCtx        = reinterpret_cast<TEST_VENC_CTX_S *>(pArgs);
+    TEST_VENC_CTX_S     *pstCtx        = (TEST_VENC_CTX_S *)(pArgs);
     RK_S32               s32Ret         = RK_SUCCESS;
     RK_U8               *pVirAddr       = RK_NULL;
     FILE                *fp             = RK_NULL;
@@ -336,6 +589,7 @@ void* venc_send_frame(void *pArgs) {
     MB_BLK               qpmapBlk = RK_NULL;
     RK_S16              *qpmapData = RK_NULL;
     RK_S16              *qpmapTmp = RK_NULL;
+    RK_U32               u32TimeRef = 0;
 
     if (pstCtx->bSendFrameEx || pstCtx->bQpmap) {
         if (pstCtx->u32DstCodec == RK_VIDEO_ID_AVC || pstCtx->u32DstCodec == RK_VIDEO_ID_HEVC) {
@@ -383,7 +637,7 @@ void* venc_send_frame(void *pArgs) {
             usleep(2000llu);
             continue;
         }
-        pVirAddr = reinterpret_cast<RK_U8 *>(RK_MPI_MB_Handle2VirAddr(blk));
+        pVirAddr = (RK_U8 *)(RK_MPI_MB_Handle2VirAddr(blk));
 
         if (pstCtx->srcFileUri) {
             if (fp == RK_NULL) {
@@ -393,11 +647,13 @@ void* venc_send_frame(void *pArgs) {
                     return RK_NULL;
                 }
             }
-            if (pstCtx->enCompressMode == COMPRESS_AFBC_16x16) {
+            if (pstCtx->enCompressMode == COMPRESS_AFBC_16x16 ||
+                pstCtx->enCompressMode == COMPRESS_RFBC_64x4) {
                 if (fread(pVirAddr, 1, pstCtx->u32BufferSize, fp) != pstCtx->u32BufferSize)
                     s32Ret = RK_FAILURE;
                 else
                     s32Ret = RK_SUCCESS;
+                fseek(fp, 0, SEEK_SET);
             } else {
                 s32Ret = read_image(pVirAddr, pstCtx->u32SrcWidth, pstCtx->u32SrcHeight,
                          pstCtx->u32srcVirWidth, pstCtx->u32srcVirHeight, pstCtx->u32SrcPixFormat, fp);
@@ -443,14 +699,14 @@ void* venc_send_frame(void *pArgs) {
                 stParam.stCropCfg.stCropRect.u32Width = 300;
             } else if (stParam.stCropCfg.enCropType == VENC_CROP_SCALE) {
             // for crop/scale test
-                stParam.stCropCfg.stScaleRect.stSrc.s32X = 100;
-                stParam.stCropCfg.stScaleRect.stSrc.s32Y = 200;
-                stParam.stCropCfg.stScaleRect.stSrc.u32Width = pstCtx->u32SrcWidth / 2;
-                stParam.stCropCfg.stScaleRect.stSrc.u32Height = pstCtx->u32SrcHeight / 2;
+                stParam.stCropCfg.stScaleRect.stSrc.s32X = 300;
+                stParam.stCropCfg.stScaleRect.stSrc.s32Y = 500;
+                stParam.stCropCfg.stScaleRect.stSrc.u32Width = stParam.stCropCfg.stScaleRect.stSrc.u32Width / 4;
+                stParam.stCropCfg.stScaleRect.stSrc.u32Height = stParam.stCropCfg.stScaleRect.stSrc.u32Height;
                 stParam.stCropCfg.stScaleRect.stDst.s32X = 0;
                 stParam.stCropCfg.stScaleRect.stDst.s32Y = 0;
-                stParam.stCropCfg.stScaleRect.stDst.u32Width = 1280;
-                stParam.stCropCfg.stScaleRect.stDst.u32Height = 720;
+                stParam.stCropCfg.stScaleRect.stDst.u32Width = 400;
+                stParam.stCropCfg.stScaleRect.stDst.u32Height = 400;
             }
             RK_MPI_VENC_SetChnParam(u32Ch, &stParam);
         }
@@ -464,8 +720,14 @@ void* venc_send_frame(void *pArgs) {
         stFrame.stVFrame.u32VirWidth = pstCtx->u32srcVirWidth;
         stFrame.stVFrame.u32VirHeight = pstCtx->u32srcVirHeight;
         stFrame.stVFrame.enPixelFormat = (PIXEL_FORMAT_E)pstCtx->u32SrcPixFormat;
+        stFrame.stVFrame.enVideoFormat = (VIDEO_FORMAT_E)pstCtx->u32SrcVideoFormat;
+        if (pstCtx->u32DstCodec == RK_VIDEO_ID_JPEG && pstCtx->u32JpegSplit > 0 && u32TimeRef % pstCtx->u32JpegSplit == 0)
+            stFrame.stVFrame.u32FrameFlag = FRAME_FLAG_SNAP_END;
+        else
+            stFrame.stVFrame.u32FrameFlag = 0;
         stFrame.stVFrame.u32FrameFlag |= s32ReachEOS ? FRAME_FLAG_SNAP_END : 0;
         stFrame.stVFrame.enCompressMode = pstCtx->enCompressMode;
+        stFrame.stVFrame.u32TimeRef = u32TimeRef++;
 
         if (pstCtx->bInsertUserData) {
             RK_U32 user_len;
@@ -475,7 +737,7 @@ void* venc_send_frame(void *pArgs) {
             RK_CHAR user_data2[1024];
             snprintf(user_data2, sizeof(user_data2), "rockchip continuous user data:%d", s32FrameCount);
             user_len = strlen(user_data2);
-            RK_MPI_VENC_InsertUserData(u32Ch, reinterpret_cast<RK_U8 *>(user_data2), user_len);
+            RK_MPI_VENC_InsertUserData(u32Ch, (RK_U8 *)(user_data2), user_len);
         }
 __RETRY:
         if (pstCtx->bSendFrameEx) {
@@ -490,6 +752,58 @@ __RETRY:
                 s32Ret = RK_MPI_VENC_SendFrame(u32Ch, &stFrame, -1);
             }
         } else {
+            if (pstCtx->bIvs) {
+                s32Ret = RK_MPI_IVS_SendFrame(pstCtx->s32IvsChn, &stFrame, -1);
+                IVS_RESULT_INFO_S stResults;
+                memset(&stResults, 0, sizeof(IVS_RESULT_INFO_S));
+                s32Ret = RK_MPI_IVS_GetResults(pstCtx->s32IvsChn, &stResults, -1);
+                if (s32Ret == RK_SUCCESS) {
+                    if (stResults.s32ResultNum == 1) {
+                        int x = RK_ALIGN(pstCtx->u32SrcWidth / 8 / 8, 4) / 4;
+                        int y = RK_ALIGN(pstCtx->u32SrcHeight / 8, 4) / 4;
+                        int bit = pstCtx->u32SrcWidth / 8 / 4;
+                        printf("MD u32Square: %u\n", stResults.pstResults->stMdInfo.u32Square);
+                        if (stResults.pstResults->stMdInfo.pData &&
+                            stResults.pstResults->stMdInfo.u32Square >
+                            pstCtx->u32SrcWidth * pstCtx->u32SrcHeight * pstCtx->s32SquarePct / 100) {
+                            for (int n = 0; n < x * 8; n++)
+                                fprintf(pstCtx->fp_ivs_result, "-");
+                            fprintf(pstCtx->fp_ivs_result, "\n");
+                            for (int j = 0; j < y; j++) {
+                                int cnt = 0;
+                                for (int i = 0; i < x; i++) {
+                                    for (int k = 0; k < 8 && cnt < bit; k++) {
+                                        if (stResults.pstResults->stMdInfo.pData[j * 64 + i] & (1 << k))
+                                            fprintf(pstCtx->fp_ivs_result, "1");
+                                        else
+                                            fprintf(pstCtx->fp_ivs_result, "0");
+                                        cnt++;
+                                        if (cnt >= bit)
+                                            break;
+                                    }
+                                }
+                                fprintf(pstCtx->fp_ivs_result, "\n");
+                            }
+                            for (int n = 0; n < x * 8; n++)
+                                fprintf(pstCtx->fp_ivs_result, "-");
+                            fprintf(pstCtx->fp_ivs_result, "\n");
+                            printf("MD u32RectNum: %u\n", stResults.pstResults->stMdInfo.u32RectNum);
+                            for (int i = 0; i < stResults.pstResults->stMdInfo.u32RectNum; i++) {
+                                printf("%d: [%d, %d, %d, %d]\n", i,
+                                       stResults.pstResults->stMdInfo.stRect[i].s32X,
+                                       stResults.pstResults->stMdInfo.stRect[i].s32Y,
+                                       stResults.pstResults->stMdInfo.stRect[i].u32Width,
+                                       stResults.pstResults->stMdInfo.stRect[i].u32Height);
+                            }
+                        }
+                        fprintf(pstCtx->fp_ivs_result, "od flag: %d\n", stResults.pstResults->stOdInfo.u32Flag);
+                        fsync(fileno(pstCtx->fp_ivs_result));
+                    }
+                    RK_MPI_IVS_ReleaseResults(pstCtx->s32IvsChn, &stResults);
+                } else {
+                    RK_LOGE("RK_MPI_IVS_GetResults fail %x", s32Ret);
+                }
+            }
             s32Ret = RK_MPI_VENC_SendFrame(u32Ch, &stFrame, -1);
         }
         if (s32Ret < 0) {
@@ -551,6 +865,42 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
     memset(&stRcParam, 0, sizeof(VENC_RC_PARAM_S));
     memset(&stParam, 0, sizeof(VENC_CHN_PARAM_S));
 
+    if (ctx->bIvs || ctx->bIvsCombo) {
+        s32Ret = create_ivs(ctx);
+        if (s32Ret) {
+            RK_LOGE("ivs init failed:%x", s32Ret);
+            return RK_FAILURE;
+        }
+        IVS_MD_ATTR_S stMdAttr;
+        memset(&stMdAttr, 0, sizeof(stMdAttr));
+        s32Ret = RK_MPI_IVS_GetMdAttr(ctx->s32IvsChn, &stMdAttr);
+        if (s32Ret) {
+            RK_LOGE("ivs get mdattr failed:%x", s32Ret);
+            return RK_FAILURE;
+        }
+        stMdAttr.s32ThreshSad = ctx->s32ThreshSad;
+        stMdAttr.s32ThreshMove = ctx->s32ThreshMove;
+        stMdAttr.s32SwitchSad = ctx->s32SwitchSad;
+        stMdAttr.bFlycatkinFlt = RK_TRUE;
+        stMdAttr.s32ThresDustMove = 3;
+        stMdAttr.s32ThresDustBlk = 3;
+        stMdAttr.s32ThresDustChng = 50;
+        printf("s32ThreshSad %d, s32ThreshMove %d, s32SwitchSad %d\n",
+               ctx->s32ThreshSad, ctx->s32ThreshMove, ctx->s32SwitchSad);
+        s32Ret = RK_MPI_IVS_SetMdAttr(ctx->s32IvsChn, &stMdAttr);
+        if (s32Ret) {
+            RK_LOGE("ivs set mdattr failed:%x", s32Ret);
+            return RK_FAILURE;
+        }
+        char name[128];
+        snprintf(name, sizeof(name), "/tmp/ivs%d_result.txt", ctx->s32IvsChn);
+        ctx->fp_ivs_result = fopen(name, "wb");
+        if (!ctx->fp_ivs_result) {
+            RK_LOGE("open /data/ivs_result.txt failed");
+            return RK_FAILURE;
+        }
+    }
+
     if (ctx->u32BufferSize <= 0) {
         PIC_BUF_ATTR_S stPicBufAttr;
         MB_PIC_CAL_S stMbPicCalResult;
@@ -571,6 +921,14 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
         RK_LOGE("too large picture size: %d", ctx->u32BufferSize);
         return RK_FAILURE;
     }
+    if (ctx->srcFileUri && ctx->enCompressMode) {
+        FILE *fp = fopen(ctx->srcFileUri, "r");
+        if (fp) {
+            fseek(fp, 0, SEEK_END);
+            ctx->u32BufferSize = ftell(fp);
+            fclose(fp);
+        }
+    }
     if (ctx->u32StreamSize == 0) {
         ctx->u32StreamSize = ctx->u32BufferSize;
     }
@@ -578,7 +936,7 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
     // for input image pool
     memset(&stMbPoolCfg, 0, sizeof(MB_POOL_CONFIG_S));
     stMbPoolCfg.u64MBSize = ctx->u32BufferSize;
-    stMbPoolCfg.u32MBCnt  = 3 * ctx->u32ChNum;
+    stMbPoolCfg.u32MBCnt  = 2;
     stMbPoolCfg.enAllocType = MB_ALLOC_TYPE_DMA;
     stMbPoolCfg.bPreAlloc = RK_TRUE;
     ctx->vencPoolInput = RK_MPI_MB_CreatePool(&stMbPoolCfg);
@@ -587,29 +945,13 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
         return RK_FAILURE;
     }
 
-    for (u32Ch = 0; u32Ch < ctx->u32ChNum; u32Ch++) {
+    for (u32Ch = ctx->u32ChnStart; u32Ch < ctx->u32ChnStart + ctx->u32ChNum; u32Ch++) {
         memset(&stAttr, 0, sizeof(VENC_CHN_ATTR_S));
         memset(&stRecvParam, 0, sizeof(VENC_RECV_PIC_PARAM_S));
         memset(&stRcParam, 0, sizeof(VENC_RC_PARAM_S));
         memset(&stParam, 0, sizeof(VENC_CHN_PARAM_S));
         if (ctx->u32ChNum >= 1) {
             ctx->u32ChnIndex = u32Ch;
-        }
-
-        if (ctx->enRcMode == 0) {
-            switch (ctx->u32DstCodec) {
-                case RK_VIDEO_ID_MJPEG:
-                    ctx->enRcMode = VENC_RC_MODE_MJPEGCBR;
-                break;
-                case RK_VIDEO_ID_AVC:
-                    ctx->enRcMode = VENC_RC_MODE_H264CBR;
-                break;
-                case RK_VIDEO_ID_HEVC:
-                    ctx->enRcMode = VENC_RC_MODE_H265CBR;
-                break;
-                default:
-                break;
-            }
         }
 
         stAttr.stRcAttr.enRcMode = ctx->enRcMode;
@@ -620,10 +962,12 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
         TEST_VENC_SET_StatTime(&stAttr.stRcAttr, ctx->u32StatTime);
 
         stAttr.stVencAttr.enType = (RK_CODEC_ID_E)ctx->u32DstCodec;
-        stAttr.stVencAttr.u32Profile = ctx->u32Profile;
+        stAttr.stVencAttr.u32Profile = H264E_PROFILE_HIGH;
         stAttr.stVencAttr.enPixelFormat = (PIXEL_FORMAT_E)ctx->u32SrcPixFormat;
         stAttr.stVencAttr.u32PicWidth = ctx->u32SrcWidth;
         stAttr.stVencAttr.u32PicHeight = ctx->u32SrcHeight;
+        if (stAttr.stVencAttr.enType == RK_VIDEO_ID_JPEG && ctx->u32JpegSplit > 0)
+            stAttr.stVencAttr.u32PicHeight *= ctx->u32JpegSplit;
         stAttr.stVencAttr.enMirror = ctx->enMirror;
 
         if (ctx->u32srcVirWidth <= 0) {
@@ -635,6 +979,8 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
             ctx->u32srcVirHeight = ctx->u32SrcHeight;
         }
         stAttr.stVencAttr.u32VirHeight = ctx->u32srcVirHeight;
+        if (stAttr.stVencAttr.enType == RK_VIDEO_ID_JPEG && ctx->u32JpegSplit > 0)
+            stAttr.stVencAttr.u32VirHeight *= ctx->u32JpegSplit;
         stAttr.stVencAttr.u32StreamBufCnt = ctx->u32StreamBufCnt;
         stAttr.stVencAttr.u32BufSize = ctx->u32StreamSize;
 
@@ -644,8 +990,11 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
             stAttr.stVencAttr.stAttrJpege.enReceiveMode = VENC_PIC_RECEIVE_SINGLE;
         }
 
-        venc_set_one_stream_buffer(ctx);
         RK_MPI_VENC_CreateChn(u32Ch, &stAttr);
+
+        RK_MPI_VENC_EnableMotionDeblur(u32Ch, ctx->bMotionDeblur);
+
+        RK_MPI_VENC_EnableMotionStaticSwitch(u32Ch, ctx->bMotionStaticSwitch);
 
         stParam.stCropCfg.enCropType = ctx->enCropType;
         // for crop test
@@ -656,24 +1005,29 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
             stParam.stCropCfg.stCropRect.u32Width = 100;
         } else if (stParam.stCropCfg.enCropType == VENC_CROP_SCALE) {
         // for crop/scale test
-            stParam.stCropCfg.stScaleRect.stSrc.s32X = 0;
-            stParam.stCropCfg.stScaleRect.stSrc.s32Y = 0;
-            stParam.stCropCfg.stScaleRect.stSrc.u32Width = 0;
-            stParam.stCropCfg.stScaleRect.stSrc.u32Height = 0;
+            stParam.stCropCfg.stScaleRect.stSrc.s32X = 100;
+            stParam.stCropCfg.stScaleRect.stSrc.s32Y = 200;
+            stParam.stCropCfg.stScaleRect.stSrc.u32Width = ctx->u32SrcWidth / 2;
+            stParam.stCropCfg.stScaleRect.stSrc.u32Height = ctx->u32SrcHeight / 2;
             stParam.stCropCfg.stScaleRect.stDst.s32X = 0;
             stParam.stCropCfg.stScaleRect.stDst.s32Y = 0;
-            stParam.stCropCfg.stScaleRect.stDst.u32Width = 640;
-            stParam.stCropCfg.stScaleRect.stDst.u32Height = 360;
+            stParam.stCropCfg.stScaleRect.stDst.u32Width = 200;
+            stParam.stCropCfg.stScaleRect.stDst.u32Height = 200;
         }
         // for framerate test
         {
             stParam.stFrameRate.bEnable = ctx->bFrameRate;
-            stParam.stFrameRate.s32SrcFrmRateNum = ctx->s32FrameRateIn;
+            stParam.stFrameRate.s32SrcFrmRateNum = 25;
             stParam.stFrameRate.s32SrcFrmRateDen = 1;
-            stParam.stFrameRate.s32DstFrmRateNum = ctx->s32FrameRateOut;
+            stParam.stFrameRate.s32DstFrmRateNum = 10;
             stParam.stFrameRate.s32DstFrmRateDen = 1;
         }
         RK_MPI_VENC_SetChnParam(u32Ch, &stParam);
+
+        VENC_CHN_REF_BUF_SHARE_S stVencChnRefBufShare;
+        memset(&stVencChnRefBufShare, 0, sizeof(VENC_CHN_REF_BUF_SHARE_S));
+        stVencChnRefBufShare.bEnable = ctx->bRefBufShare;
+        RK_MPI_VENC_SetChnRefBufShareAttr(u32Ch, &stVencChnRefBufShare);
 
 #if TEST_RC_MODE
         stAttr.stRcAttr.enRcMode = VENC_RC_MODE_H264AVBR;
@@ -710,6 +1064,10 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
             if (!stAttr.stRcAttr.stH264Cbr.u32Gop)
                 stAttr.stRcAttr.stH264Cbr.u32Gop = 60;
             stAttr.stGopAttr.s32VirIdrLen = stAttr.stRcAttr.stH264Cbr.u32Gop / 2;
+            if (stAttr.stGopAttr.enGopMode > VENC_GOPMODE_NORMALP)
+                stAttr.stGopAttr.u32MaxLtrCount = 1;
+            if (stAttr.stGopAttr.enGopMode > VENC_GOPMODE_NORMALP && stAttr.stGopAttr.enGopMode < VENC_GOPMODE_SMARTP)
+                stAttr.stGopAttr.u32TsvcPreload = 1;
             RK_MPI_VENC_SetChnAttr(u32Ch, &stAttr);
         }
 
@@ -717,8 +1075,19 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
             RK_MPI_VENC_SetChnRotation(u32Ch, ctx->enRotation);
         }
 
-        stRecvParam.s32RecvPicNum = ctx->s32SnapPicCount;
-        RK_MPI_VENC_StartRecvFrame(u32Ch, &stRecvParam);
+        if (ctx->bSvcEnable) {
+            VENC_SVC_PARAM_S stSvcParam;
+            RK_MPI_VENC_EnableSvc(u32Ch, RK_TRUE);
+            stSvcParam.u32FrmMaxPQp = 41;
+            stSvcParam.u32FrmMinPQp = 15;
+            stSvcParam.u32FrmMaxIQp = 43;
+            stSvcParam.u32FrmMinIQp = 15;
+            RK_MPI_VENC_SetSvcParam(u32Ch, &stSvcParam);
+        }
+
+        if (ctx->bSvc3Enable) {
+            RK_MPI_VENC_EnableSvc3(u32Ch, RK_TRUE, ctx->u32Svc3Mode ? SUPER_ENCODE_BITRATE_FIRST : SUPER_ENCODE_BALANCE, NULL, NULL);
+        }
 
         if (stAttr.stVencAttr.enType == RK_VIDEO_ID_JPEG) {
             VENC_JPEG_PARAM_S stJpegParam;
@@ -727,11 +1096,75 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
                 stJpegParam.u32Qfactor = ctx->u32FixQp;
             else
                 stJpegParam.u32Qfactor = 77;
+            if (ctx->u32JpegSplit > 0)
+                stJpegParam.u32MCUPerECS = RK_ALIGN_16(ctx->u32SrcWidth) / 16 * RK_ALIGN_16(ctx->u32SrcHeight) / 16;
             RK_MPI_VENC_SetJpegParam(u32Ch, &stJpegParam);
         }
 
         if (ctx->u32SceneMode) {
             RK_MPI_VENC_SetSceneMode(u32Ch, (VENC_SCENE_MODE_E)ctx->u32SceneMode);
+        }
+
+        RK_U32 u32Speed = 0;
+        RK_MPI_VENC_GetSpeed(u32Ch, &u32Speed);
+        if (ctx->u32Speed != u32Speed) {
+            RK_MPI_VENC_SetSpeed(u32Ch, ctx->u32Speed);
+        }
+
+        RK_U32 u32Strength = 0;
+        RK_MPI_VENC_GetMotionDeblurStrength(u32Ch, &u32Strength);
+        if (ctx->u32MotionDeblurStrength != u32Strength) {
+            RK_MPI_VENC_SetMotionDeblurStrength(u32Ch, ctx->u32MotionDeblurStrength);
+        }
+
+        VENC_H265_CU_DQP_S stCuDqp;
+        memset(&stCuDqp, 0, sizeof(stCuDqp));
+        RK_MPI_VENC_GetH265CuDqp(u32Ch, &stCuDqp);
+        if (ctx->u32CuDqp <= 2) {
+            stCuDqp.u32CuDqp = ctx->u32CuDqp;
+            RK_MPI_VENC_SetH265CuDqp(u32Ch, &stCuDqp);
+        }
+
+        VENC_ANTI_RING_S stAntiRing;
+        memset(&stAntiRing, 0, sizeof(stAntiRing));
+        RK_MPI_VENC_GetAntiRing(u32Ch, &stAntiRing);
+        if (ctx->u32AntiRing <= 3) {
+            stAntiRing.u32AntiRing = ctx->u32AntiRing;
+            stAntiRing.u32AntiRingI = ctx->u32AntiRing;
+            RK_MPI_VENC_SetAntiRing(u32Ch, &stAntiRing);
+        }
+
+        VENC_ANTI_LINE_S stAntiLine;
+        memset(&stAntiLine, 0, sizeof(stAntiLine));
+        RK_MPI_VENC_GetAntiLine(u32Ch, &stAntiLine);
+        if (ctx->u32AntiLine <= 3) {
+            stAntiLine.u32AntiLine = ctx->u32AntiLine;
+            RK_MPI_VENC_SetAntiLine(u32Ch, &stAntiLine);
+        }
+
+        VENC_LAMBDA_S stLambda;
+        memset(&stLambda, 0, sizeof(stLambda));
+        RK_MPI_VENC_GetLambda(u32Ch, &stLambda);
+        if (ctx->u32Lambda <= 8) {
+            stLambda.u32Lambda = ctx->u32Lambda;
+            RK_MPI_VENC_SetLambda(u32Ch, &stLambda);
+        }
+
+        if (ctx->s32PskipNum > 0 && ctx->s32PskipNum < ctx->s32PskipInterval) {
+            RK_MPI_VENC_RequestPskip(u32Ch, ctx->s32PskipNum, ctx->s32PskipInterval);
+        }
+
+
+        stRecvParam.s32RecvPicNum = ctx->s32SnapPicCount;
+        RK_MPI_VENC_StartRecvFrame(u32Ch, &stRecvParam);
+
+        if (ctx->bSao && stAttr.stVencAttr.enType == RK_VIDEO_ID_HEVC) {
+            VENC_H265_SAO_S stH265Sao;
+            memset(&stH265Sao, 0, sizeof(stH265Sao));
+            stH265Sao.slice_sao_luma_flag = 1;
+            stH265Sao.slice_sao_chroma_flag = 1;
+            stH265Sao.slice_sao_bit_ratio = 3;
+            RK_MPI_VENC_SetH265Sao(u32Ch, &stH265Sao);
         }
 
         for (RK_U32 i = 0; i < ctx->u32RoiTestCount; i++) {
@@ -748,28 +1181,62 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
             RK_MPI_VENC_SetRoiAttr(u32Ch, &stRoiAttr);
         }
 
-#if TEST_RC_MODE
-        stRcParam.s32FirstFrameStartQp = 25;
-        stRcParam.stParamH264.u32StepQp = 4;
-        stRcParam.stParamH264.u32MinQp = 10;
-        stRcParam.stParamH264.u32MaxQp = 40;
-        stRcParam.stParamH264.u32MinIQp = 20;
-        stRcParam.stParamH264.u32MaxIQp = 30;
-        stRcParam.stParamH264.s32DeltIpQp = -2;
-        stRcParam.stParamH264.s32MaxReEncodeTimes = 2;
-        RK_MPI_VENC_SetRcParam(u32Ch, &stRcParam);
-#endif
+        for (RK_U32 i = 0; i < ctx->u32JpegRoiTestCount; i++) {
+            VENC_JPEG_ROI_ATTR_S stRoiAttr;
+            stRoiAttr.u32Index = i;
+            stRoiAttr.bRoiEnable = RK_TRUE;
+            stRoiAttr.u32RoiLevel = 0;
+            stRoiAttr.bNonRoiEnable = RK_TRUE;
+            stRoiAttr.u32NonRoiLevel = 63;
+            stRoiAttr.stRect.s32X = RK_ALIGN_16((i + 1) * 16);
+            stRoiAttr.stRect.s32Y = RK_ALIGN_16((i + 1) * 16);
+            stRoiAttr.stRect.u32Width = RK_ALIGN_16(ctx->u32SrcWidth / (i + 2));
+            stRoiAttr.stRect.u32Height = RK_ALIGN_16(ctx->u32SrcHeight / (i + 2));
+            RK_MPI_VENC_SetJpegRoiAttr(u32Ch, &stRoiAttr);
+        }
 
-        if (!ctx->bFullRange) {
+        if (stAttr.stVencAttr.enType == RK_VIDEO_ID_AVC) {
+            memset(&stRcParam, 0, sizeof(VENC_RC_PARAM_S));
+            stRcParam.s32FirstFrameStartQp = 26;
+            stRcParam.stParamH264.u32StepQp = 4;
+            stRcParam.stParamH264.u32MinQp = 10;
+            stRcParam.stParamH264.u32MaxQp = 51;
+            stRcParam.stParamH264.u32MinIQp = 10;
+            stRcParam.stParamH264.u32MaxIQp = 51;
+            stRcParam.stParamH264.s32DeltIpQp = -2;
+            stRcParam.stParamH264.s32MaxReEncodeTimes = 2;
+            stRcParam.stParamH264.u32FrmMinQp = 10;
+            stRcParam.stParamH264.u32FrmMaxQp = 51;
+            stRcParam.stParamH264.u32FrmMinIQp = 10;
+            stRcParam.stParamH264.u32FrmMaxIQp = 51;
+            RK_MPI_VENC_SetRcParam(u32Ch, &stRcParam);
+        } else if (stAttr.stVencAttr.enType == RK_VIDEO_ID_HEVC) {
+            memset(&stRcParam, 0, sizeof(VENC_RC_PARAM_S));
+            stRcParam.s32FirstFrameStartQp = 26;
+            stRcParam.stParamH265.u32StepQp = 4;
+            stRcParam.stParamH265.u32MinQp = 10;
+            stRcParam.stParamH265.u32MaxQp = 51;
+            stRcParam.stParamH265.u32MinIQp = 10;
+            stRcParam.stParamH265.u32MaxIQp = 51;
+            stRcParam.stParamH265.s32DeltIpQp = -2;
+            stRcParam.stParamH265.s32MaxReEncodeTimes = 2;
+            stRcParam.stParamH265.u32FrmMinQp = 10;
+            stRcParam.stParamH265.u32FrmMaxQp = 51;
+            stRcParam.stParamH265.u32FrmMinIQp = 10;
+            stRcParam.stParamH265.u32FrmMaxIQp = 51;
+            RK_MPI_VENC_SetRcParam(u32Ch, &stRcParam);
+        }
+
+        if (ctx->bFullRange) {
             if (stAttr.stVencAttr.enType == RK_VIDEO_ID_AVC) {
                 VENC_H264_VUI_S stH264Vui;
                 RK_MPI_VENC_GetH264Vui(u32Ch, &stH264Vui);
-                stH264Vui.stVuiVideoSignal.video_full_range_flag = 0;
+                stH264Vui.stVuiVideoSignal.video_full_range_flag = 1;
                 RK_MPI_VENC_SetH264Vui(u32Ch, &stH264Vui);
             } else if (stAttr.stVencAttr.enType == RK_VIDEO_ID_HEVC) {
                 VENC_H265_VUI_S stH265Vui;
                 RK_MPI_VENC_GetH265Vui(u32Ch, &stH265Vui);
-                stH265Vui.stVuiVideoSignal.video_full_range_flag = 0;
+                stH265Vui.stVuiVideoSignal.video_full_range_flag = 1;
                 RK_MPI_VENC_SetH265Vui(u32Ch, &stH265Vui);
             }
         }
@@ -804,37 +1271,13 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
             RK_MPI_VENC_SetHierarchicalQp(u32Ch, &stHierarchicalQp);
         }
 
-        if (ctx->bCuPrediction) {
-            VENC_CU_PREDICTION_S stCuPrediction;
-            memset(&stCuPrediction, 0, sizeof(stCuPrediction));
-            stCuPrediction.enPredMode =  OPERATION_MODE_MANUAL;
-            stCuPrediction.u32Intra32Cost = 4;
-            stCuPrediction.u32Intra16Cost = 6;
-            stCuPrediction.u32Intra8Cost = 10;
-            stCuPrediction.u32Intra4Cost = 12;
-            stCuPrediction.u32Inter64Cost = 4;
-            stCuPrediction.u32Inter32Cost = 6;
-            stCuPrediction.u32Inter16Cost = 10;
-            stCuPrediction.u32Inter8Cost = 12;
-            RK_MPI_VENC_SetCuPrediction(u32Ch, &stCuPrediction);
-        }
-
-        if (ctx->bSkipBias) {
-            VENC_SKIP_BIAS_S stSkipBias;
-            memset(&stSkipBias, 0, sizeof(stSkipBias));
-            stSkipBias.bSkipBiasEn = RK_TRUE;
-            stSkipBias.u32SkipThreshOffset = 20;
-            stSkipBias.u32SkipForegroundCost = 12;
-            RK_MPI_VENC_SetSkipBias(u32Ch, &stSkipBias);
-        }
-
         if (ctx->bMjpegParam && stAttr.stVencAttr.enType == RK_VIDEO_ID_MJPEG) {
             VENC_MJPEG_PARAM_S stMjpegParam;
             memset(&stMjpegParam, 0, sizeof(stMjpegParam));
             /* set qtable for test only, users need set actual qtable */
-            memset(&stMjpegParam.u8YQt, 1, sizeof(stMjpegParam.u8YQt));
-            memset(&stMjpegParam.u8CbQt, 1, sizeof(stMjpegParam.u8CbQt));
-            memset(&stMjpegParam.u8CrQt, 1, sizeof(stMjpegParam.u8CrQt));
+            memset(&stMjpegParam.u8YQt, 16, sizeof(stMjpegParam.u8YQt));
+            memset(&stMjpegParam.u8CbQt, 16, sizeof(stMjpegParam.u8CbQt));
+            memset(&stMjpegParam.u8CrQt, 16, sizeof(stMjpegParam.u8CrQt));
             stMjpegParam.u32MCUPerECS = 100;
             RK_MPI_VENC_SetMjpegParam(u32Ch, &stMjpegParam);
         }
@@ -863,14 +1306,7 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
             stDeBreathEffect.s32Strength1 = ctx->u32DeBreath;
             RK_MPI_VENC_SetDeBreathEffect(u32Ch, &stDeBreathEffect);
         }
-        if (ctx->bRefParam) {
-            VENC_REF_PARAM_S stRefParam;
-            memset(&stRefParam, 0, sizeof(stRefParam));
-            stRefParam.u32Base = 3;
-            stRefParam.u32Enhance = 2;
-            stRefParam.bEnablePred = RK_TRUE;
-            RK_MPI_VENC_SetRefParam(u32Ch, &stRefParam);
-        }
+
         if (ctx->bSliceSplit) {
             VENC_SLICE_SPLIT_S stSliceSplit;
             RK_MPI_VENC_GetSliceSplit(u32Ch, &stSliceSplit);
@@ -880,19 +1316,49 @@ RK_S32 unit_test_mpi_venc(TEST_VENC_CTX_S *ctx) {
             RK_MPI_VENC_SetSliceSplit(u32Ch, &stSliceSplit);
         }
 
+        if (ctx->bQbias) {
+            if (stAttr.stVencAttr.enType == RK_VIDEO_ID_AVC) {
+                VENC_H264_QBIAS_S stQbias;
+                memset(&stQbias, 0, sizeof(stQbias));
+                stQbias.bEnable = RK_TRUE;
+                stQbias.u32QbiasI = 500;
+                stQbias.u32QbiasP = 300;
+                RK_MPI_VENC_SetH264Qbias(u32Ch, &stQbias);
+            } else if (stAttr.stVencAttr.enType == RK_VIDEO_ID_HEVC) {
+                VENC_H265_QBIAS_S stQbias;
+                memset(&stQbias, 0, sizeof(stQbias));
+                stQbias.bEnable = RK_TRUE;
+                stQbias.u32QbiasI = 120;
+                stQbias.u32QbiasP = 100;
+                RK_MPI_VENC_SetH265Qbias(u32Ch, &stQbias);
+            }
+        }
+
+        if (ctx->u32FilterStrengthI || ctx->u32FilterStrengthP) {
+            VENC_FILTER_S stFilter;
+            RK_MPI_VENC_GetFilter(u32Ch, &stFilter);
+            stFilter.u32StrengthI = ctx->u32FilterStrengthI;
+            stFilter.u32StrengthP = ctx->u32FilterStrengthP;
+            RK_MPI_VENC_SetFilter(u32Ch, &stFilter);
+        }
+
         if (ctx->bForceIdr)
-            pthread_create(&forceIdrThread[u32Ch], 0, venc_force_idr, reinterpret_cast<void *>(&stVencCtx[u32Ch]));
+            pthread_create(&forceIdrThread[u32Ch], 0, venc_force_idr, (void *)(&stVencCtx[u32Ch]));
 
         memcpy(&(stVencCtx[u32Ch]), ctx, sizeof(TEST_VENC_CTX_S));
-        pthread_create(&vencThread[u32Ch], 0, venc_send_frame, reinterpret_cast<void *>(&stVencCtx[u32Ch]));
-        pthread_create(&getStreamThread[u32Ch], 0, venc_get_stream, reinterpret_cast<void *>(&stVencCtx[u32Ch]));
+	pthread_create(&vencThread[u32Ch], 0, venc_send_frame, (void *)(&stVencCtx[u32Ch]));
+        if (ctx->bGetStream)
+            pthread_create(&getStreamThread[u32Ch], 0, venc_get_stream, (void *)(&stVencCtx[u32Ch]));
     }
 
+    if (ctx->bCombo)
+        create_venc_combo(ctx, COMBO_START_CHN, ctx->u32ChnStart);
+
 __FAILED:
-    for (u32Ch = 0; u32Ch < ctx->u32ChNum; u32Ch++) {
+    for (u32Ch = ctx->u32ChnStart; u32Ch < ctx->u32ChnStart + ctx->u32ChNum; u32Ch++) {
         if (vencThread[u32Ch])
             pthread_join(vencThread[u32Ch], RK_NULL);
-        if (getStreamThread[u32Ch])
+        if (ctx->bGetStream && getStreamThread[u32Ch])
             pthread_join(getStreamThread[u32Ch], RK_NULL);
 
         stVencCtx[u32Ch].threadExit = RK_TRUE;
@@ -912,6 +1378,18 @@ __FAILED:
     }
     RK_MPI_MB_DestroyPool(ctx->vencPoolInput);
 
+    if (ctx->bCombo)
+        destroy_venc_combo(ctx, COMBO_START_CHN);
+
+    if (ctx->bIvs || ctx->bIvsCombo) {
+        if (ctx->fp_ivs_result) {
+            fsync(fileno(ctx->fp_ivs_result));
+            fclose(ctx->fp_ivs_result);
+            ctx->fp_ivs_result = NULL;
+        }
+        destroy_ivs(ctx);
+    }
+
     return RK_SUCCESS;
 }
 
@@ -929,9 +1407,11 @@ static void mpi_venc_test_show_options(const TEST_VENC_CTX_S *ctx) {
     RK_PRINT("src virWidth           : %d\n", ctx->u32srcVirWidth);
     RK_PRINT("src virHeight          : %d\n", ctx->u32srcVirHeight);
     RK_PRINT("src pixel format       : %d\n", ctx->u32SrcPixFormat);
+    RK_PRINT("src video format       : %d\n", ctx->u32SrcVideoFormat);
     RK_PRINT("encode codec type      : %d\n", ctx->u32DstCodec);
     RK_PRINT("loop count             : %d\n", ctx->s32LoopCount);
     RK_PRINT("channel index          : %d\n", ctx->u32ChnIndex);
+    RK_PRINT("channel start          : %d\n", ctx->u32ChnStart);
     RK_PRINT("channel num            : %d\n", ctx->u32ChNum);
     RK_PRINT("output buffer count    : %d\n", ctx->u32StreamBufCnt);
     RK_PRINT("one picture size       : %d\n", ctx->u32BufferSize);
@@ -951,18 +1431,17 @@ static void mpi_venc_test_show_options(const TEST_VENC_CTX_S *ctx) {
     RK_PRINT("fixqp                  : %d\n", ctx->u32FixQp);
     RK_PRINT("full range             : %d\n", ctx->bFullRange);
     RK_PRINT("enable attach mb pool  : %d\n", ctx->bAttachPool);
-    RK_PRINT("performance test       : %d\n", ctx->bPerformance);
+    RK_PRINT("enable venc ref buf share : %d\n", ctx->bRefBufShare);
     RK_PRINT("rc stat time           : %d\n", ctx->u32StatTime);
-    RK_PRINT("one stream buffer      : %d\n", ctx->u32OneStreamBuffer);
     RK_PRINT("slice split            : %d\n", ctx->bSliceSplit);
     RK_PRINT("slice mode             : %d\n", ctx->u32SliceMode);
     RK_PRINT("slice size             : %d\n", ctx->u32SliceSize);
-    RK_PRINT("profile                : %d\n", ctx->u32Profile);
+    RK_PRINT("performance test       : %d\n", ctx->bPerformance);
 
     return;
 }
 
-int main(int argc, const char **argv) {
+int rk_mpi_venc_test(int argc, const char **argv) {
     RK_S32 s32Ret = RK_SUCCESS;
     TEST_VENC_CTX_S ctx;
     memset(&ctx, 0, sizeof(TEST_VENC_CTX_S));
@@ -976,15 +1455,23 @@ int main(int argc, const char **argv) {
     ctx.bFrameRate      = RK_FALSE;
     ctx.s32SnapPicCount = -1;
     ctx.u32GopSize      = 60;
+    ctx.enRcMode        = VENC_RC_MODE_H264CBR;
     ctx.u32BitRateKb    = 10 * 1024;
-    ctx.bFullRange      = RK_TRUE;
-    ctx.s32FrameRateIn  = 25;
-    ctx.s32FrameRateOut = 10;
+    ctx.bFullRange      = RK_FALSE;
     ctx.u32StatTime = 3;
-    ctx.u32OneStreamBuffer = 1;
-    ctx.u32Profile = H264E_PROFILE_HIGH;
-    ctx.u32SliceMode = 2;
+    ctx.bGetStream      = RK_TRUE;
+    ctx.s32ThreshSad    = 40;
+    ctx.s32ThreshMove   = 2;
+    ctx.s32SwitchSad    = 2;
+    ctx.s32SquarePct    = 35;
+    ctx.u32MotionDeblurStrength = 3;
+    ctx.u32CuDqp        = 0xFF;
+    ctx.u32AntiRing     = 0xFF;
+    ctx.u32AntiLine     = 0xFF;
+    ctx.u32Lambda       = 0xFF;
+    ctx.u32SliceMode = 1;
     ctx.u32SliceSize = 6;
+    ctx.u32Speed = 1;
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -1005,12 +1492,16 @@ int main(int argc, const char **argv) {
                     "input source virHeight.", NULL, 0, 0),
         OPT_INTEGER('f', "pixel_format", &(ctx.u32SrcPixFormat),
                     "input source pixel format. default(0: NV12).", NULL, 0, 0),
+        OPT_INTEGER('\0', "video_format", &(ctx.u32SrcVideoFormat),
+                    "input source video format. default(0).", NULL, 0, 0),
         OPT_INTEGER('C', "codec", &(ctx.u32DstCodec),
                      "venc encode codec(8:h264, 9:mjpeg, 12:h265, 15:jpeg, ...). default(8)", NULL, 0, 0),
         OPT_INTEGER('c', "channel_count", &(ctx.u32ChNum),
                      "venc channel count. default(1).", NULL, 0, 0),
         OPT_INTEGER('\0', "channel_index", &(ctx.u32ChnIndex),
                      "venc channel index. default(0).", NULL, 0, 0),
+        OPT_INTEGER('\0', "channel_start", &(ctx.u32ChnStart),
+                     "venc channel start. default(0).", NULL, 0, 0),
         OPT_INTEGER('\0', "enc_buf_cnt", &(ctx.u32StreamBufCnt),
                      "venc encode output buffer count, default(8)", NULL, 0, 0),
         OPT_INTEGER('\0', "src_pic_size", &(ctx.u32BufferSize),
@@ -1021,10 +1512,6 @@ int main(int argc, const char **argv) {
                      "crop type(0:none 1:crop_only 2:crop_scale) default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "framerate", &(ctx.bFrameRate),
                      "framerate enable flag(0:disable 1:enable) default(0)", NULL, 0, 0),
-        OPT_INTEGER('\0', "framerate_in", &(ctx.s32FrameRateIn),
-                      "framerate in(when framerate=1 valid) default(25)", NULL, 0, 0),
-        OPT_INTEGER('\0', "framerate_out", &(ctx.s32FrameRateOut),
-                      "framerate out(when framerate=1 valid) default(10)", NULL, 0, 0),
         OPT_INTEGER('g', "gop_mode", &(ctx.enGopMode),
                     "gop mode(0/1:NORMALP 2:TSVC2 3:TSVC3 4:TSVC4 5:SMARTP) default(0)", NULL, 0, 0),
         OPT_INTEGER('s', "snap_pic_cnt", &(ctx.s32SnapPicCount),
@@ -1037,9 +1524,9 @@ int main(int argc, const char **argv) {
         OPT_INTEGER('\0', "compress_mode", &(ctx.enCompressMode),
                     "set input compressmode(default 0; 0:MODE_NONE 1:AFBC_16x16)", NULL, 0, 0),
         OPT_INTEGER('\0', "rc_mode", &(ctx.enRcMode),
-                    "rc mode(0:CBR 1:H264CBR 2:H264VBR 3:H264AVBR 4:H264FIXQP"
+                    "rc mode(0:NULL 1:H264CBR 2:H264VBR 3:H264AVBR 4:H264FIXQP"
                     "5:MJPEGCBR 6:MJPEGVBR 7:MJPEGFIXQP"
-                    "8:H265CBR 9:H265VBR 10:H265AVBR 11:H265FIXQP default(0)",
+                    "8:H265CBR 9:H265VBR 10:H265AVBR 11:H265FIXQP default(1)",
                     NULL, 0, 0),
         OPT_INTEGER('b', "bit_rate", &(ctx.u32BitRateKb),
                     "bit rate kbps(h264/h265:range[3-200000],jpeg/mjpeg:range[5-800000] default(10*1024kb))",
@@ -1064,10 +1551,6 @@ int main(int argc, const char **argv) {
                     "intra refresh enable(0:disable 1:enable) default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "hier_qp", &(ctx.bHierarchicalQp),
                     "hierarchical qp enable(0:disable 1:enable) default(0)", NULL, 0, 0),
-        OPT_INTEGER('\0', "cu_pred", &(ctx.bCuPrediction),
-                    "cu prediction enable(0:disable 1:enable) default(0)", NULL, 0, 0),
-        OPT_INTEGER('\0', "skip_bias", &(ctx.bSkipBias),
-                    "skip bias enable(0:disable 1:enable) default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "mjpeg_param", &(ctx.bMjpegParam),
                     "mjpeg param enable(0:disable 1:enable) default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "mjpeg_rc_param", &(ctx.bMjpegRcParam),
@@ -1076,10 +1559,12 @@ int main(int argc, const char **argv) {
                     "force idr enable(0:disable 1:enable) default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "roi_count", &(ctx.u32RoiTestCount),
                     "roi test count(range[0-8] default(0))", NULL, 0, 0),
+        OPT_INTEGER('\0', "jpeg_roi_count", &(ctx.u32JpegRoiTestCount),
+                    "jpeg roi test count(range[0-15] default(0))", NULL, 0, 0),
         OPT_INTEGER('\0', "fix_qp", &(ctx.u32FixQp),
                     "set fix qp(this value valid when rc_mode is fixqp;default(0))", NULL, 0, 0),
         OPT_INTEGER('\0', "full_range", &(ctx.bFullRange),
-                    "set clolor range(0:limit color range 1:full color range) default(1)", NULL, 0, 0),
+                    "set clolor range(0:limit color range 1:full color range) default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "send_frame_ex", &(ctx.bSendFrameEx),
                     "send frame ex enable(0:disable 1:enable) default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "qpmap", &(ctx.bQpmap),
@@ -1088,25 +1573,76 @@ int main(int argc, const char **argv) {
                     "enable attach mb pool or not, default(0), 0: RK_FALSE, 1: RK_TRUE", NULL, 0, 0),
         OPT_INTEGER('\0', "de_breath", &(ctx.u32DeBreath),
                     "debreath[0, 35] default(0)", NULL, 0, 0),
-        OPT_INTEGER('\0', "ref_param", &(ctx.bRefParam),
-                    "ref param test(0:disable 1:enable) default(0)", NULL, 0, 0),
-        OPT_INTEGER('\0', "performance", &(ctx.bPerformance),
-                    "performance test(0:disable 1:enable) default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "venc_ref_buf_share", &(ctx.bRefBufShare),
+                    "enable venc ref buf share or not, default(0), 0: RK_FALSE, 1: RK_TRUE", NULL, 0, 0),
+        OPT_INTEGER('\0', "ivs", &(ctx.bIvs),
+                    "ivs(MD, OD) enable, default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "ivs_chn", &(ctx.s32IvsChn),
+                    "ivs channel, default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "threshsad", &(ctx.s32ThreshSad),
+                    "MD threshsad, default(40)", NULL, 0, 0),
+        OPT_INTEGER('\0', "threshmove", &(ctx.s32ThreshMove),
+                    "MD threshmove, default(2)", NULL, 0, 0),
+        OPT_INTEGER('\0', "switchsad", &(ctx.s32SwitchSad),
+                    "MD switchsad, default(2)", NULL, 0, 0),
+        OPT_INTEGER('\0', "squarepct", &(ctx.s32SquarePct),
+                    "MD square percent, default(35)", NULL, 0, 0),
         OPT_INTEGER('\0', "stat_time", &(ctx.u32StatTime),
                     "rc statistic time(range[1,60]) default(3)", NULL, 0, 0),
+        OPT_INTEGER('\0', "motion_deblur", &(ctx.bMotionDeblur),
+                    "motion deblur enable(0:disable 1:enable) default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "motion_static_switch", &(ctx.bMotionStaticSwitch),
+                    "motion static switch enable(0:disable 1:enable) default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "sao", &(ctx.bSao),
+                    "SAO(H265) enable, default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "getstream", &(ctx.bGetStream),
+                    "get stream enable, default(1)", NULL, 0, 0),
+        OPT_INTEGER('\0', "scene_mode", &(ctx.u32SceneMode),
+                    "set scene mode(0: ipc, 1: sport dv, 2: cvr, 3: ipc_ptz), default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "slice_split", &(ctx.bSliceSplit),
                     "slice split test(0:disable 1:enable) default(0)", NULL, 0, 0),
-        OPT_INTEGER('\0', "one_stream_buffer", &(ctx.u32OneStreamBuffer),
-                    "stream out mode(0:multi packet 1:simple packet) default(1)", NULL, 0, 0),
-        OPT_INTEGER('\0', "profile", &(ctx.u32Profile),
-                    "profile(H264: 66:base 77:main 100:high default(100)) (H265: 0:main 1:main10 default(0))",
-                    NULL, 0, 0),
+        OPT_INTEGER('\0', "jpeg_split", &(ctx.u32JpegSplit),
+                    "jpeg split (u32JpegSplit frames when split) default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "qbias", &(ctx.bQbias),
+                    "qbias setting default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "filter_strength_i", &(ctx.u32FilterStrengthI),
+                    "filter strength I setting default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "filter_strength_p", &(ctx.u32FilterStrengthP),
+                    "filter strength P setting default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "motion_deblur_strength", &(ctx.u32MotionDeblurStrength),
+                    "set motion deblur strength, default(3)", NULL, 0, 0),
+        OPT_INTEGER('\0', "cu_dqp", &(ctx.u32CuDqp),
+                    "set cu dqp, default(x)", NULL, 0, 0),
+        OPT_INTEGER('\0', "anti_ring", &(ctx.u32AntiRing),
+                    "set anti ring strength, default(x)", NULL, 0, 0),
+        OPT_INTEGER('\0', "anti_line", &(ctx.u32AntiLine),
+                    "set anti line strength, default(x)", NULL, 0, 0),
+        OPT_INTEGER('\0', "lambda", &(ctx.u32Lambda),
+                    "set lambda index, default(x)", NULL, 0, 0),
+        OPT_INTEGER('\0', "combo", &(ctx.bCombo),
+                    "combo enable(0: disable, 1: enable). default(0)", NULL, 0, 0),
+        OPT_INTEGER('S', "switch", &(ctx.u32Switch),
+                    "switch resolution. default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "pskip_num", &(ctx.s32PskipNum),
+                    "send pskip frame num default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "pskip_interval", &(ctx.s32PskipInterval),
+                    "send pskip frame interval default(0)", NULL, 0, 0),
         OPT_INTEGER('\0', "slice_mode", &(ctx.u32SliceMode),
-                    "slice mode(when slice_split enable valid) default(2),range[0,3]", NULL, 0, 0),
+                    "slice mode(when slice_split enable valid) default(1),range[0,3]", NULL, 0, 0),
         OPT_INTEGER('\0', "slice_size", &(ctx.u32SliceSize),
                     "slice size(when slice_split enable valid) default(6)", NULL, 0, 0),
-        OPT_INTEGER('\0', "scene_mode", &(ctx.u32SceneMode),
-                    "set scene mode(0: ipc, 1: sport dv, 2: cvr), default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "ivscombo", &(ctx.bIvsCombo),
+                    "ivs combo enable(0: disable, 1: enable). default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "speed", &(ctx.u32Speed),
+                    "venc speed. default(1)", NULL, 0, 0),
+        OPT_INTEGER('\0', "performance", &(ctx.bPerformance),
+                    "performance test(0:disable 1:enable) default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "svc", &(ctx.bSvcEnable),
+                    "enable smart video coding(0:disable 1:enable) default(0);", NULL, 0, 0),
+        OPT_INTEGER('\0', "svc3", &(ctx.bSvc3Enable),
+                    "enable super video coding(0:disable 1:enable) default(0);", NULL, 0, 0),
+        OPT_INTEGER('\0', "svc3_mode", &(ctx.u32Svc3Mode),
+                    "set super video coding mode(0:balance, 1:bitrate first), default(0)", NULL, 0, 0),
 
         OPT_END(),
     };
@@ -1143,3 +1679,14 @@ __FAILED:
     RK_LOGE("test running failed!");
     return s32Ret;
 }
+
+#if defined(OS_LINUX) || defined(OS_OPENOS)
+int main(int argc, const char **argv) {
+    return rk_mpi_venc_test(argc, argv);
+}
+#endif
+
+#ifdef OS_RTT
+#include <finsh.h>
+MSH_CMD_EXPORT(rk_mpi_venc_test, rockit venc module test);
+#endif

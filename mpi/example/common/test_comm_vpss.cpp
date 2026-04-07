@@ -68,7 +68,17 @@ RK_S32 TEST_VPSS_Start(
             RK_LOGE("RK_MPI_VPSS_SetChnAttr failed with %#x", s32Ret);
             return s32Ret;
         }
-
+#if 0
+        if (VpssChn != 0) {
+            MPP_CHN_S stShareBufChn;
+            stShareBufChn.enModId = RK_ID_VPSS;
+            stShareBufChn.s32DevId = VpssGrp;
+            stShareBufChn.s32ChnId = 0;
+            s32Ret = RK_MPI_VPSS_EnableBufferShare(VpssGrp, VpssChn, stShareBufChn);
+            if (s32Ret)
+                RK_LOGE("Vpss[%d, %d] EnableBufferShare failed[%x]", VpssGrp, VpssChn, s32Ret);
+        }
+#endif
         s32Ret = RK_MPI_VPSS_EnableChn(VpssGrp, VpssChn);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("RK_MPI_VPSS_EnableChn failed with %#x", s32Ret);

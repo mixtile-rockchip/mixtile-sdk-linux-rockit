@@ -25,6 +25,7 @@ extern "C" {
 #include <pthread.h>
 #include <unistd.h>
 #include <errno.h>
+#include <sys/stat.h>
 
 #include "test_comm_venc.h"
 #include "test_comm_imgproc.h"
@@ -231,17 +232,49 @@ static RK_VOID* TEST_VENC_GetVencStreamProc(RK_VOID *p) {
     void *pData = RK_NULL;
     RK_S32 s32Ret = RK_SUCCESS;
     VENC_STREAM_S stVencStream;
+    char savePath[128];
+    int count = 0;
 
     stVencStream.pstPack = reinterpret_cast<VENC_PACK_S *>(malloc(sizeof(VENC_PACK_S)));
+    if ((pstThreadInfo->stVencCtx.enType == RK_VIDEO_ID_MJPEG ||
+          pstThreadInfo->stVencCtx.enType == RK_VIDEO_ID_JPEG)) {
+        if (pstThreadInfo->fp) {
+            fclose(pstThreadInfo->fp);
+            pstThreadInfo->fp = NULL;
+        }
+
+        if (pstThreadInfo->stVencCtx.pSaveJpegPath &&
+                access(pstThreadInfo->stVencCtx.pSaveJpegPath, F_OK) == -1) {
+            if (mkdir(pstThreadInfo->stVencCtx.pSaveJpegPath, 0777) == -1) {
+                RK_LOGE("Error creating directory:%s", pstThreadInfo->stVencCtx.pSaveJpegPath);
+                exit(EXIT_FAILURE);
+            }
+        }
+    }
 
     while (RK_TRUE == pstThreadInfo->bThreadStart) {
         s32Ret = RK_MPI_VENC_GetStream(pstThreadInfo->stVencCtx.VencChn, &stVencStream, TEST_VENC_TIME_OUT_MS);
-        if (s32Ret >= 0) {
+        if (s32Ret == 0) {
+
+            if ((pstThreadInfo->stVencCtx.enType == RK_VIDEO_ID_MJPEG ||
+                    pstThreadInfo->stVencCtx.enType == RK_VIDEO_ID_JPEG) &&
+                    pstThreadInfo->stVencCtx.pSaveJpegPath) {
+                snprintf(savePath, 128, "/%s/osd_%d.jpeg", pstThreadInfo->stVencCtx.pSaveJpegPath,
+                        count++);
+                pstThreadInfo->fp = fopen(savePath, "wb");
+            }
+
             if (pstThreadInfo->fp != RK_NULL) {
                 pData = RK_MPI_MB_Handle2VirAddr(stVencStream.pstPack->pMbBlk);
                 RK_MPI_SYS_MmzFlushCache(stVencStream.pstPack->pMbBlk, RK_TRUE);
                 fwrite(pData, 1, stVencStream.pstPack->u32Len, pstThreadInfo->fp);
                 fflush(pstThreadInfo->fp);
+
+                if (pstThreadInfo->stVencCtx.enType == RK_VIDEO_ID_MJPEG ||
+                        pstThreadInfo->stVencCtx.enType == RK_VIDEO_ID_JPEG) {
+                    fclose(pstThreadInfo->fp);
+                    pstThreadInfo->fp = NULL;
+                }
             }
             if (stVencStream.pstPack->bStreamEnd == RK_TRUE) {
                 RK_LOGI("get chn %d stream %d", pstThreadInfo->stVencCtx.VencChn, stVencStream.u32Seq + 1);
@@ -251,10 +284,11 @@ static RK_VOID* TEST_VENC_GetVencStreamProc(RK_VOID *p) {
             }
             RK_MPI_VENC_ReleaseStream(pstThreadInfo->stVencCtx.VencChn, &stVencStream);
         } else {
+             RK_LOGE("venc:%d get stream timeout", pstThreadInfo->stVencCtx.VencChn);
              usleep(1000llu);
         }
     }
-
+    RK_LOGE("rk_debug get venc thread exit");
     if (stVencStream.pstPack)
         free(stVencStream.pstPack);
 
@@ -308,11 +342,14 @@ static void* TEST_VENC_SendVencFrameProc(void *pArgs) {
     RK_U32               u32BufferSize  = 0;
     RK_S32               s32FrameCount  = 0;
     RK_S32               s32ReachEOS    = 0;
+    RK_U32               u32InterValFrameTime = 1; /* ms */
     VENC_CHN_ATTR_S      stChnAttr;
     VIDEO_FRAME_INFO_S   stFrame;
     MB_POOL_CONFIG_S     stMbPoolCfg;
     PIC_BUF_ATTR_S       stPicBufAttr;
     MB_PIC_CAL_S         stMbPicCalResult;
+    if (pstThreadInfo->stVencCtx.s32SendFrameRate)
+      u32InterValFrameTime = 1000 / pstThreadInfo->stVencCtx.s32SendFrameRate;
 
     s32Ret = RK_MPI_VENC_GetChnAttr(VencChn, &stChnAttr);
     if (s32Ret != RK_SUCCESS) {
@@ -380,6 +417,7 @@ __RETRY:
             usleep(10000llu);
             goto  __RETRY;
         } else {
+            usleep(u32InterValFrameTime*1000);
             s32FrameCount++;
             if (!pstThreadInfo->stVencCtx.u32ReadPicNum ||
                 (pstThreadInfo->stVencCtx.u32ReadPicNum &&

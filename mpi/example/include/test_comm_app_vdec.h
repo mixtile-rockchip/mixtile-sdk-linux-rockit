@@ -20,7 +20,7 @@
 #include "rk_common.h"
 #include "rk_comm_video.h"
 #include "test_common.h"
-#include "test_comm_tmd.h"
+#include "rk_mpi_vdec.h"
 
 #ifdef __cplusplus
 #if __cplusplus
@@ -33,8 +33,6 @@ typedef RK_S32 (*TEST_VDEC_OnRecvFrame)(RK_S32 s32VdecChn, VIDEO_FRAME_INFO_S *p
 typedef struct rkTEST_VDEC_STREAM_S {
     const char *pSrcFilePath;
     RK_S32 s32ReadLoopCnt;
-    // don't rewrite inner params
-    STREAM_INFO_S *pstStreamInfo;
 } TEST_VDEC_STREAM_S;
 
 typedef struct rkTEST_VDEC_BIND_SRC_S {

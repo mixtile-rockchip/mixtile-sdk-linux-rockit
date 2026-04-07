@@ -2,7 +2,7 @@ cmake_minimum_required( VERSION 2.8.8 )
 add_definitions(-fno-rtti)
 
 add_compile_options(-std=c++11)
-add_definitions(-std=c++11 -Wno-attributes -Wno-deprecated-declarations -DANDROID_STL=c++_shared)
+add_definitions(-std=c++11 -Wno-attributes -Wno-deprecated-declarations -DOS_LINUX -DANDROID_STL=c++_shared)
 
 include_directories(include)
 

@@ -27,7 +27,6 @@
 #include "rk_mpi_sys.h"
 #include "test_comm_argparse.h"
 #include "test_comm_utils.h"
-#include "test_comm_app_vdec.h"
 #include "test_comm_app_vo.h"
 
 typedef struct _rkMpiPvsTestCtx {
@@ -158,42 +157,11 @@ __FAILED:
     RK_MPI_MB_DestroyPool(srcPvsPool);
 }
 
-RK_S32 test_pvs_vdec_bind_pvs(TEST_PVS_CTX_S *ctx) {
-    RK_S32 s32Ret = RK_SUCCESS;
-    TEST_VDEC_CFG_S stVdecCfg;
-    TEST_VO_CFG_S stVoCfg;
-    MPP_CHN_S stDestChn;
-
-    memset(&stVdecCfg, 0, sizeof(TEST_VDEC_CFG_S));
-    stVdecCfg.s32VdecChn = ctx->s32ChnId;
-    stVdecCfg.u32CompressMode = ctx->enSrcCompressMode;
-    stVdecCfg.enVideoMode = VIDEO_MODE_FRAME;
-    stVdecCfg.enDispMode = VIDEO_DISPLAY_MODE_PLAYBACK;
-    stVdecCfg.enVdecSource = TEST_MPI_SOURCE_SEND;
-    stVdecCfg.stStream.pSrcFilePath = ctx->pSrcFilePath;
-    stVdecCfg.stStream.s32ReadLoopCnt = ctx->s32LoopCount;
-
-    stDestChn.enModId = RK_ID_PVS;
-    stDestChn.s32DevId = ctx->s32DevId;
-    stDestChn.s32ChnId = ctx->s32ChnId;
-    TEST_COMM_APP_VDEC_StartProcWithDstChn(&stVdecCfg, &stDestChn);
-
-    TEST_COMM_APP_VDEC_WaitUntilEos(&stVdecCfg);
-
-    TEST_COMM_APP_VDEC_StopProcWithDstChn(&stVdecCfg, &stDestChn);
-
-    return s32Ret;
-}
-
-static void test_pvs_send_frame_with_vdec(TEST_PVS_CTX_S *ctx) {
-    test_pvs_vdec_bind_pvs(ctx);
-}
-
 static void *test_pvs_send_frame(void *pArgs) {
     TEST_PVS_CTX_S *ctx = reinterpret_cast<TEST_PVS_CTX_S *>(pArgs);
 
     if (ctx->u32TestMode == 2) {
-        test_pvs_send_frame_with_vdec(ctx);
+        RK_LOGE("unsupport test mode 2");
     } else {
         test_pvs_send_frame_with_file(ctx);
     }

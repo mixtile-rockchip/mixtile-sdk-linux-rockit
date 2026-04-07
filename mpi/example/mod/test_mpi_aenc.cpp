@@ -20,13 +20,18 @@
 #include <cstdlib>
 #include <unistd.h>
 #include <pthread.h>
+#ifndef HAVE_C_COMPILER
 #include <sys/poll.h>
+#else
+#include "rk_osal.h"
+#endif
 #include "rk_debug.h"
 #include "rk_mpi_aenc.h"
 #include "rk_mpi_mb.h"
 #include "rk_mpi_sys.h"
 
 #include "test_comm_argparse.h"
+
 #define TEST_AENC_WITH_FD 0
 
 typedef struct _rkTEST_AENC_CTX_S {
@@ -35,6 +40,7 @@ typedef struct _rkTEST_AENC_CTX_S {
     RK_S32      s32LoopCount;
     RK_S32      s32ChnNum;
     RK_S32      s32SampleRate;
+    RK_U32      u32Bitrate;
     RK_S32      s32Channel;
     RK_S32      s32Format;
     char       *chCodecId;
@@ -42,6 +48,8 @@ typedef struct _rkTEST_AENC_CTX_S {
     RK_S32      s32ChnIndex;
     RK_S32      s32FrameSize;
     RK_S32      s32DevFd;
+    RK_S32      s32ExtCodecHandle;
+    AENC_CHN_ATTR_S *pstChnAttr;
 } TEST_AENC_CTX_S;
 
 static RK_S32 aenc_data_free(void *opaque) {
@@ -53,21 +61,29 @@ static RK_S32 aenc_data_free(void *opaque) {
     return 0;
 }
 
-static RK_U32 test_find_audio_enc_codec_id(TEST_AENC_CTX_S *params) {
-    if (params == RK_NULL)
-        return -1;
+static RK_BOOL aenc_check_g726_bitrate(TEST_AENC_CTX_S *param) {
+    RK_U32 support[]  = {G726_BPS_16K, G726_BPS_24K, G726_BPS_32K, G726_BPS_40K};
+    for (RK_S32 i = 0; i < 4; i++) {
+        if (support[i] == param->u32Bitrate)
+            return RK_TRUE;
+    }
 
+    return RK_FALSE;
+}
+
+static RK_U32 test_find_audio_enc_codec_id(TEST_AENC_CTX_S *params) {
     char *format = params->chCodecId;
-   if (strstr(format, "mp2")) {
-        return RK_AUDIO_ID_MP2;
-    } else if (strstr(format, "g722")) {
-        return RK_AUDIO_ID_ADPCM_G722;
-    } else if (strstr(format, "g726")) {
-        return RK_AUDIO_ID_ADPCM_G726;
-    } else if (strstr(format, "g711a")) {
+
+    if (strstr(format, "g711a")) {
         return RK_AUDIO_ID_PCM_ALAW;
     } else if (strstr(format, "g711u")) {
         return RK_AUDIO_ID_PCM_MULAW;
+    } else if (strstr(format, "g726le")) {
+        return RK_AUDIO_ID_ADPCM_G726LE;
+    } else if (strstr(format, "g726")) {
+        return RK_AUDIO_ID_ADPCM_G726;
+    } else {
+        // add more codecId here
     }
 
     RK_LOGE("test not find codec id : %s", params->chCodecId);
@@ -75,9 +91,6 @@ static RK_U32 test_find_audio_enc_codec_id(TEST_AENC_CTX_S *params) {
 }
 
 static RK_U32 test_find_audio_enc_format(TEST_AENC_CTX_S *params) {
-    if (params == RK_NULL)
-        return -1;
-
     if (params->s32Format == 8) {
         return AUDIO_BIT_WIDTH_8;
     } else if (params->s32Format == 16) {
@@ -88,6 +101,62 @@ static RK_U32 test_find_audio_enc_format(TEST_AENC_CTX_S *params) {
 
     RK_LOGE("test not find format : %s", params->s32Format);
     return -1;
+}
+
+static RK_U32 find_audio_frame_size(TEST_AENC_CTX_S *params) {
+    RK_U32 channels = params->s32Channel;
+    RK_U32 bytes    = 0;
+    switch (params->s32Format) {
+        case 8:
+            bytes = 1;
+            break;
+        case 16:
+            bytes = 2;
+            break;
+        case 32:
+            bytes = 4;
+            break;
+        default:
+            bytes = 2;
+            RK_LOGE("test not find format : %d", params->s32Format);
+            break;
+    }
+    return bytes*params->s32Channel;
+}
+
+static AENC_CHN_ATTR_S* aenc_create_chn_attr() {
+    AENC_CHN_ATTR_S *pstChnAttr = reinterpret_cast<AENC_CHN_ATTR_S *>
+                                        (malloc(sizeof(AENC_CHN_ATTR_S)));
+
+    memset(pstChnAttr, 0, sizeof(AENC_CHN_ATTR_S));
+    return pstChnAttr;
+}
+
+static RK_S32 aenc_fill_codec_attr(AENC_CHN_ATTR_S *pstChnAttr,
+            RK_CODEC_ID_E  enCodecId, RK_U32 samplerate, RK_U32 channels, RK_U32 bitrate,
+            AUDIO_BIT_WIDTH_E enBitwidth) {
+    AENC_ATTR_CODEC_S *pstCodecAttr = &pstChnAttr->stCodecAttr;
+
+    pstCodecAttr->enType               = enCodecId;
+    pstCodecAttr->u32Channels          = channels;
+    pstCodecAttr->u32SampleRate        = samplerate;
+    pstCodecAttr->u32Bitrate           = bitrate;
+    pstCodecAttr->enBitwidth           = enBitwidth;
+    pstCodecAttr->pstResv              = RK_NULL;
+    return 0;
+}
+
+static void aenc_destroy_chn_attr(AENC_CHN_ATTR_S **ppstChnAttr) {
+    AENC_CHN_ATTR_S *pstChnAttr = *ppstChnAttr;
+
+    if (pstChnAttr == RK_NULL) {
+        return;
+    }
+
+    // add code here to free pstResv if it is used it.
+
+    free(pstChnAttr);
+    *ppstChnAttr = RK_NULL;
 }
 
 RK_S32 test_aenc_poll_event(RK_S32 timeoutMsec, RK_S32 fd) {
@@ -112,8 +181,8 @@ RK_S32 test_aenc_poll_event(RK_S32 timeoutMsec, RK_S32 fd) {
 
 RK_S32 test_init_mpi_aenc(TEST_AENC_CTX_S *params) {
     RK_S32 s32ret = 0;
-    AENC_CHN_ATTR_S stAencAttr;
     AENC_CHN AdChn = (AENC_CHN)(params->s32ChnIndex);
+    AENC_CHN_ATTR_S *pstChnAttr = RK_NULL;
 
     RK_U32 codecId = test_find_audio_enc_codec_id(params);
     if (codecId == -1) {
@@ -125,13 +194,24 @@ RK_S32 test_init_mpi_aenc(TEST_AENC_CTX_S *params) {
         return RK_FAILURE;
     }
 
-    stAencAttr.enType = (RK_CODEC_ID_E)codecId;
-    stAencAttr.stCodecAttr.u32Channels = params->s32Channel;
-    stAencAttr.stCodecAttr.u32SampleRate = params->s32SampleRate;
-    stAencAttr.stCodecAttr.enBitwidth = (AUDIO_BIT_WIDTH_E)format;
-    stAencAttr.u32BufCount = 4;
+    if (codecId == RK_AUDIO_ID_ADPCM_G726 ||
+                codecId == RK_AUDIO_ID_ADPCM_G726LE) {
+        if (!aenc_check_g726_bitrate(params)) {
+            RK_LOGD("G726:WARNNING input bitrate = %d not support, force bitrate = %d",
+                params->u32Bitrate, G726_BPS_32K);
+            params->u32Bitrate = G726_BPS_32K;
+        }
+    }
 
-    s32ret = RK_MPI_AENC_CreateChn(AdChn, &stAencAttr);
+    params->pstChnAttr = aenc_create_chn_attr();
+    pstChnAttr = params->pstChnAttr;
+    aenc_fill_codec_attr(pstChnAttr, (RK_CODEC_ID_E)codecId,
+        params->s32SampleRate, params->s32Channel, params->u32Bitrate, (AUDIO_BIT_WIDTH_E)format);
+
+    pstChnAttr->enType = (RK_CODEC_ID_E)codecId;
+    pstChnAttr->u32BufCount = 4;
+    pstChnAttr->u32Depth    = 4; //bind and not get stream:0, unbind or get stream:u32BufCount
+    s32ret = RK_MPI_AENC_CreateChn(AdChn, pstChnAttr);
     if (s32ret) {
         RK_LOGE("create aenc chn %d err:0x%x\n", AdChn, s32ret);
         return RK_FAILURE;
@@ -140,7 +220,7 @@ RK_S32 test_init_mpi_aenc(TEST_AENC_CTX_S *params) {
 #if TEST_AENC_WITH_FD
     // open fd immediate after enable chn will be better.
     params->s32DevFd = RK_MPI_AENC_GetFd(AdChn);
-    RK_LOGI("ai chnId: %d, selectFd:%d", (RK_S32)AdChn, params->s32DevFd);
+    RK_LOGI("aenc chnId: %d, selectFd:%d", (RK_S32)AdChn, params->s32DevFd);
 #endif
 
     return RK_SUCCESS;
@@ -158,6 +238,9 @@ static void *send_frame_thread(void *arg) {
     RK_U64 timeStamp = 0;
     RK_S32 count = 0;
     RK_S32 frmLen = params->s32FrameSize;
+    RK_S32 framesize = find_audio_frame_size(params);
+    RK_U64 duration = 0;
+    RK_S32 frames = 0;
 
     file = fopen(params->srcFilePath, "rb");
     if (file == RK_NULL) {
@@ -174,8 +257,12 @@ static void *send_frame_thread(void *arg) {
         if (srcSize == 0 || srcData == RK_NULL) {
             RK_LOGI("read eos frame, now send eos frame!");
             frameEos = 1;
+            duration = 0;
+        } else {
+            frames = srcSize/framesize;
+            duration = ((RK_U64)frames*1000000)/params->s32SampleRate;
         }
-        RK_LOGV("send frame srcSize = %d, srcData = %p", srcSize, srcData);
+        RK_LOGV("send frame srcSize = %d, srcData = %p, timeStamp = %lld", srcSize, srcData, timeStamp);
         stAudioFrm.u32Len = srcSize;
         stAudioFrm.u64TimeStamp = timeStamp;
         stAudioFrm.u32Seq = ++count;
@@ -196,7 +283,8 @@ static void *send_frame_thread(void *arg) {
 
         if (frameEos)
             break;
-        timeStamp++;
+
+        timeStamp += duration;
     }
 
 __FAILED:
@@ -234,9 +322,11 @@ static void *receive_stream_thread(void *arg) {
             MB_BLK bBlk = pstStream.pMbBlk;
             RK_VOID *pstFrame = RK_MPI_MB_Handle2VirAddr(bBlk);
             RK_S32 frameSize = pstStream.u32Len;
+            RK_S32 timeStamp = pstStream.u64TimeStamp;
             eos = (frameSize <= 0) ? 1 : 0;
             if (pstFrame) {
-                RK_LOGV("get frame data = %p, size = %d", pstFrame, frameSize);
+                RK_LOGV("get frame data = %p, size = %d, timeStamp = %lld",
+                                                  pstFrame, frameSize, timeStamp);
                 if (file) {
                     fwrite(pstFrame, frameSize, 1, file);
                     fflush(file);
@@ -264,6 +354,7 @@ __FAILED:
 
 RK_S32 unit_test_mpi_aenc(TEST_AENC_CTX_S *params) {
     RK_S32 i = 0;
+    RK_S32 counter = 0;
     TEST_AENC_CTX_S aencCtx[AENC_MAX_CHN_NUM];
     pthread_t tidSend[AENC_MAX_CHN_NUM];
     pthread_t tidReceive[AENC_MAX_CHN_NUM];
@@ -277,6 +368,8 @@ RK_S32 unit_test_mpi_aenc(TEST_AENC_CTX_S *params) {
         memcpy(&(aencCtx[i]), params, sizeof(TEST_AENC_CTX_S));
         aencCtx[i].s32ChnIndex = i;
         aencCtx[i].s32MilliSec = -1;
+        aencCtx[i].pstChnAttr  = RK_NULL;
+        counter++;
 
         if (test_init_mpi_aenc(&aencCtx[i]) == RK_FAILURE) {
             goto __FAILED;
@@ -290,11 +383,15 @@ RK_S32 unit_test_mpi_aenc(TEST_AENC_CTX_S *params) {
         pthread_join(tidSend[i], RK_NULL);
         pthread_join(tidReceive[i], RK_NULL);
         RK_MPI_AENC_DestroyChn((AENC_CHN)i);
+        aenc_destroy_chn_attr(&(aencCtx[i].pstChnAttr));
     }
 
     return RK_SUCCESS;
 __FAILED:
-
+    for (i = 0; i < counter; i++) {
+        RK_MPI_AENC_DestroyChn((AENC_CHN)i);
+        aenc_destroy_chn_attr(&(aencCtx[i].pstChnAttr));
+    }
     return RK_FAILURE;
 }
 
@@ -313,6 +410,7 @@ static void mpi_aenc_test_show_options(const TEST_AENC_CTX_S *ctx) {
     RK_PRINT("input channel          : %d\n", ctx->s32Channel);
     RK_PRINT("input format           : %d\n", ctx->s32Format);
     RK_PRINT("input codec name       : %s\n", ctx->chCodecId);
+    RK_PRINT("output bitrate         : %s\n", ctx->chCodecId);
 }
 
 int main(int argc, const char **argv) {
@@ -330,6 +428,8 @@ int main(int argc, const char **argv) {
     ctx->chCodecId       = RK_NULL;
     ctx->s32Format       = 16;
     ctx->s32FrameSize    = 1024;
+    ctx->u32Bitrate      = 0;
+    ctx->s32ExtCodecHandle = -1;
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -337,11 +437,13 @@ int main(int argc, const char **argv) {
         OPT_STRING('i', "input",  &(ctx->srcFilePath),
                    "input file name , e.g.(./*.mp3). <required>", NULL, 0, 0),
         OPT_STRING('C', "codec", &(ctx->chCodecId),
-                    "codec, e.g.(mp3/aac/flac/mp2/g722/g726). <required>", NULL, 0, 0),
+                    "codec, e.g.(g711a/g711u/g726). <required>", NULL, 0, 0),
         OPT_INTEGER('\0', "input_ch", &(ctx->s32Channel),
                     "the number of input stream channels. <required>", NULL, 0, 0),
         OPT_INTEGER('\0', "input_rate", &(ctx->s32SampleRate),
                     "the sample rate of input stream. <required>", NULL, 0, 0),
+        OPT_INTEGER('\0', "bitrate", &(ctx->u32Bitrate),
+                    "the bitrate of output stream. <required>", NULL, 0, 0),
         OPT_INTEGER('\0', "input_format", &(ctx->s32Format),
                     "the input format of input stream. <required>", NULL, 0, 0),
         OPT_STRING('o', "output", &(ctx->dstFilePath),
@@ -372,6 +474,7 @@ int main(int argc, const char **argv) {
         goto __FAILED;
     }
     RK_MPI_SYS_Init();
+
     for (i = 0; i < ctx->s32LoopCount; i++) {
         RK_LOGI("start running loop count  = %d", i);
         s32Ret = unit_test_mpi_aenc(ctx);

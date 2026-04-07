@@ -1,3 +1,4 @@
+
 /*
  * Copyright 2018 Rockchip Electronics Co. LTD
  *
@@ -14,16 +15,19 @@
  * limitations under the License.
  *
  */
-
 #include <cstdio>
 #include <cerrno>
 #include <cstring>
 #include <cstdlib>
 #include <unistd.h>
 #include <pthread.h>
+#ifndef HAVE_C_COMPILER
 #include <sys/stat.h>
 #include <sys/poll.h>
 #include <sys/types.h>
+#else
+#include "rk_osal.h"
+#endif
 #include "rk_debug.h"
 #include "rk_mpi_vdec.h"
 #include "rk_mpi_sys.h"
@@ -35,25 +39,72 @@
 #include "rk_mpi_venc.h"
 #include "test_comm_argparse.h"
 #include "test_comm_utils.h"
-
-#define MAX_STREAM_CNT               8
-#define MAX_TIME_OUT_MS              20
-
+#define MAX_STREAM_CNT               30
+#define MAX_TIME_OUT_MS              1000
 #ifndef VDEC_INT64_MIN
 #define VDEC_INT64_MIN               (-0x7fffffffffffffffLL-1)
 #endif
-
 #ifndef VDEC_INT64_MAX
 #define VDEC_INT64_MAX               INT64_C(9223372036854775807)
 #endif
 
+#ifdef RK3576
+#define VO_DEV_NUM2 1
+#define VO_LAYER_NUM2 5
+#endif
+
+#ifndef VO_DEV_NUM1
+#define VO_DEV_NUM1 0
+#endif
+#ifndef VO_LAYER_NUM1
+#define VO_LAYER_NUM1 4
+#endif
+#ifndef VO_SYNC_TYPE1
+#define VO_SYNC_TYPE1 VO_INTF_HDMI
+#endif
+#ifndef LAYER_FMT1
+#define LAYER_FMT1 RK_FMT_RGB888
+#endif
+#ifndef DISP_X1
+#define DISP_X1  0
+#endif
+#ifndef DISP_Y1
+#define DISP_Y1  0
+#endif
+#ifndef DISP_W1
+#define DISP_W1  1920
+#endif
+#ifndef DISP_H1
+#define DISP_H1  1080
+#endif
+
+#ifndef VO_DEV_NUM2
+#define VO_DEV_NUM2 3
+#endif
+#ifndef VO_LAYER_NUM2
+#define VO_LAYER_NUM2 7
+#endif
+#ifndef VO_SYNC_TYPE2
+#define VO_SYNC_TYPE2 VO_INTF_MIPI
+#endif
+#ifndef LAYER_FMT2
+#define LAYER_FMT2 RK_FMT_RGB888
+#endif
+#ifndef DISP_X2
+#define DISP_X2  0
+#endif
+#ifndef DISP_Y2
+#define DISP_Y2  0
+#endif
+#ifndef DISP_W2
+#define DISP_W2  1080
+#endif
+#ifndef DISP_H2
+#define DISP_H2  1920
+#endif
+
 #define VDEC_CH_CNT 2
 #define VO_CH_CNT 4
-#define HDMI_W 1920
-#define HDMI_H 1080
-#define MIPI_W 1080
-#define MIPI_H 1920
-
 typedef struct _rkMpiVDECCtx {
     const char *srcFileUri;
     RK_U32 u32SrcWidth;
@@ -69,24 +120,19 @@ typedef struct _rkMpiVDECCtx {
     RK_U32 u32ChnIndex;
     RK_S32 s32ChnFd;
 } TEST_ALL_CTX_S;
-
 static RK_S32 check_options(const TEST_ALL_CTX_S *ctx) {
     if (ctx->srcFileUri == RK_NULL) {
         goto __FAILED;
     }
-
     if (ctx->enCodecId <= RK_VIDEO_ID_Unused ||
         ctx->u32SrcWidth <= 0 ||
         ctx->u32SrcHeight <= 0) {
         goto __FAILED;
     }
-
     return RK_SUCCESS;
-
 __FAILED:
     return RK_FAILURE;
 }
-
 RK_S32 mpi_create_vdec(TEST_ALL_CTX_S *ctx, RK_S32 s32Ch, VIDEO_MODE_E enMode) {
     RK_S32 s32Ret = RK_SUCCESS;
     VDEC_CHN_ATTR_S stAttr;
@@ -95,85 +141,68 @@ RK_S32 mpi_create_vdec(TEST_ALL_CTX_S *ctx, RK_S32 s32Ch, VIDEO_MODE_E enMode) {
     VDEC_PIC_BUF_ATTR_S stVdecPicBufAttr;
     MB_PIC_CAL_S stMbPicCalResult;
     VDEC_MOD_PARAM_S stModParam;
-
     memset(&stAttr, 0, sizeof(VDEC_CHN_ATTR_S));
     memset(&stVdecParam, 0, sizeof(VDEC_CHN_PARAM_S));
     memset(&stModParam, 0, sizeof(VDEC_MOD_PARAM_S));
-
     stAttr.enMode = enMode;
     stAttr.enType = ctx->enCodecId;
     stAttr.u32PicWidth = ctx->u32SrcWidth;
     stAttr.u32PicHeight = ctx->u32SrcHeight;
     stAttr.u32FrameBufCnt = 8;
     stAttr.u32StreamBufCnt = MAX_STREAM_CNT;
-
     s32Ret = RK_MPI_VDEC_CreateChn(ctx->u32ChnIndex, &stAttr);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("create %d vdec failed! ", ctx->u32ChnIndex);
         return s32Ret;
     }
-
     if (ctx->enCodecId == RK_VIDEO_ID_MJPEG) {
         stVdecParam.stVdecPictureParam.enPixelFormat = RK_FMT_YUV420SP;
     } else {
         stVdecParam.stVdecVideoParam.enCompressMode = COMPRESS_MODE_NONE;
     }
-
     // it is only effective to disable MV when decoding sequence output
     stVdecParam.stVdecVideoParam.enOutputOrder = VIDEO_OUTPUT_ORDER_DISP;
-
     s32Ret = RK_MPI_VDEC_SetChnParam(ctx->u32ChnIndex, &stVdecParam);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("set chn %d param failed %x! ", ctx->u32ChnIndex, s32Ret);
         return s32Ret;
     }
-
     ctx->s32ChnFd = RK_MPI_VDEC_GetFd(ctx->u32ChnIndex);
     if (ctx->s32ChnFd <= 0) {
         RK_LOGE("get fd chn %d failed %d", ctx->u32ChnIndex, ctx->s32ChnFd);
         return s32Ret;
     }
-
     s32Ret = RK_MPI_VDEC_StartRecvStream(ctx->u32ChnIndex);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("start recv chn %d failed %x! ", ctx->u32ChnIndex, s32Ret);
         return s32Ret;
     }
-
     return RK_SUCCESS;
 }
-
 RK_S32 mpi_destory_vdec(TEST_ALL_CTX_S *ctx, RK_S32 s32Ch) {
     RK_MPI_VDEC_StopRecvStream(s32Ch);
-
     if (ctx->s32ChnFd > 0) {
         RK_MPI_VDEC_CloseFd(s32Ch);
     }
-
+    RK_LOGI("RK_MPI_VDEC_DestroyChn chnid = %d", s32Ch);
     RK_MPI_VDEC_DestroyChn(s32Ch);
-
     return RK_SUCCESS;
 }
-
 RK_S32 mpi_create_stream_mode(TEST_ALL_CTX_S *ctx, RK_S32 s32Ch) {
     VIDEO_MODE_E enMode;
-
     if (ctx->enCodecId == RK_VIDEO_ID_MJPEG || ctx->enCodecId == RK_VIDEO_ID_JPEG) {
         ctx->u32ReadSize = ctx->u32SrcWidth * ctx->u32SrcHeight;
         enMode = VIDEO_MODE_FRAME;
     } else {
         enMode = VIDEO_MODE_STREAM;
     }
-
     return mpi_create_vdec(ctx, s32Ch, enMode);
 }
-
 static RK_S32 mpi_vdec_free(void *opaque) {
     if (opaque)
         free(opaque);
     return 0;
 }
-
 static void* mpi_send_stream(void *pArgs) {
     TEST_ALL_CTX_S *ctx = reinterpret_cast<TEST_ALL_CTX_S *>(pArgs);
     RK_S32 s32Size = 0;
@@ -188,31 +217,26 @@ static void* mpi_send_stream(void *pArgs) {
     VDEC_STREAM_S stStream;
     RK_S32 s32PacketCount = 0;
     RK_S32 s32ReachEOS = 0;
-
     memset(&stStream, 0, sizeof(VDEC_STREAM_S));
-
     fp = fopen(ctx->srcFileUri, "r");
     if (fp == RK_NULL) {
         RK_LOGE("open file %s failed", ctx->srcFileUri);
         return RK_NULL;
     }
-
     while (!ctx->threadExit) {
         data = reinterpret_cast<RK_U8 *>(calloc(ctx->u32ReadSize, sizeof(RK_U8)));
         memset(data, 0, ctx->u32ReadSize);
         s32Size = fread(data, 1, ctx->u32ReadSize, fp);
         if (s32Size <= 0) {
-               s32ReachEOS = 1;
+            RK_LOGI("chn %d read file end", ctx->u32ChnIndex);
+            s32ReachEOS = 1;
         }
-
         memset(&pstMbExtConfig, 0, sizeof(MB_EXT_CONFIG_S));
         pstMbExtConfig.pFreeCB = mpi_vdec_free;
         pstMbExtConfig.pOpaque = data;
         pstMbExtConfig.pu8VirAddr = data;
         pstMbExtConfig.u64Size = s32Size;
-
         RK_MPI_SYS_CreateMB(&buffer, &pstMbExtConfig);
-
         stStream.u64PTS = 0;
         stStream.pMbBlk = buffer;
         stStream.u32Len = s32Size;
@@ -227,7 +251,7 @@ __RETRY:
                 RK_MPI_MB_ReleaseMB(stStream.pMbBlk);
                 break;
             }
-            usleep(1000llu);
+            RK_LOGE("SendStream err = %08x", s32Ret);
             goto  __RETRY;
         } else {
             s32PacketCount++;
@@ -239,170 +263,169 @@ __RETRY:
             break;
         }
     }
-
     if (fp)
         fclose(fp);
-
     RK_LOGI("%s out\n", __FUNCTION__);
     return RK_NULL;
 }
-
 static RK_S32 create_vo(TEST_ALL_CTX_S *ctx) {
     /* Enable VO */
     VO_PUB_ATTR_S VoPubAttr;
     VO_VIDEO_LAYER_ATTR_S stLayerAttr;
     RK_S32 s32Ret = RK_SUCCESS;
     VO_CHN_ATTR_S stChnAttr;
+    RK_U32 u32VoLayer = VO_LAYER_NUM2;
+    RK_U32 u32VoDev = VO_DEV_NUM2;
 
     memset(&VoPubAttr, 0, sizeof(VO_PUB_ATTR_S));
     memset(&stLayerAttr, 0, sizeof(VO_VIDEO_LAYER_ATTR_S));
+    memset(&stChnAttr, 0, sizeof(VO_CHN_ATTR_S));
 
-    stLayerAttr.enPixFormat = RK_FMT_RGB888;
-    stLayerAttr.stDispRect.s32X = 0;
-    stLayerAttr.stDispRect.s32Y = 0;
+    RKSocType socType = TEST_COMM_GetSocType();
+    if (socType == RK_SOC_3572) {
+        u32VoLayer = 5;
+        u32VoDev = 1;
+    }
+
+    RK_LOGI("u32VoLayer: %d, u32VoDev: %d", u32VoLayer, u32VoDev);
+
+    stLayerAttr.enPixFormat = LAYER_FMT1;
+    stLayerAttr.stDispRect.s32X = DISP_X1;
+    stLayerAttr.stDispRect.s32Y = DISP_Y1;
     stLayerAttr.u32DispFrmRt = 30;
-    stLayerAttr.stDispRect.u32Width = HDMI_W;
-    stLayerAttr.stDispRect.u32Height = HDMI_H;
-    stLayerAttr.stImageSize.u32Width = HDMI_W;
-    stLayerAttr.stImageSize.u32Height = HDMI_H;
-
-    s32Ret = RK_MPI_VO_BindLayer(0, 0, VO_LAYER_MODE_VIDEO);
+    stLayerAttr.stDispRect.u32Width = DISP_W1;
+    stLayerAttr.stDispRect.u32Height = DISP_H1;
+    stLayerAttr.stImageSize.u32Width = DISP_W1;
+    stLayerAttr.stImageSize.u32Height = DISP_H1;
+    s32Ret = RK_MPI_VO_BindLayer(VO_LAYER_NUM1, VO_DEV_NUM1, VO_LAYER_MODE_VIDEO);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-
-    s32Ret = RK_MPI_VO_BindLayer(1, 3, VO_LAYER_MODE_GRAPHIC);
+    s32Ret = RK_MPI_VO_BindLayer(u32VoLayer, u32VoDev, VO_LAYER_MODE_GRAPHIC);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-
-    s32Ret = RK_MPI_VO_GetPubAttr(0, &VoPubAttr);
+    s32Ret = RK_MPI_VO_GetPubAttr(VO_DEV_NUM1, &VoPubAttr);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-
-    VoPubAttr.enIntfType = VO_INTF_HDMI;
+    VoPubAttr.enIntfType = VO_SYNC_TYPE1;
+    VoPubAttr.enIntfSync = VO_OUTPUT_1080P60;
+    s32Ret = RK_MPI_VO_SetPubAttr(VO_DEV_NUM1, &VoPubAttr);
+    if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
+    }
+    s32Ret = RK_MPI_VO_Enable(VO_DEV_NUM1);
+    if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
+    }
+    s32Ret = RK_MPI_VO_GetPubAttr(u32VoDev, &VoPubAttr);
+    if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
+    }
+    VoPubAttr.enIntfType = VO_SYNC_TYPE2;
     VoPubAttr.enIntfSync = VO_OUTPUT_DEFAULT;
-
-    s32Ret = RK_MPI_VO_SetPubAttr(0, &VoPubAttr);
+    s32Ret = RK_MPI_VO_SetPubAttr(u32VoDev, &VoPubAttr);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-    s32Ret = RK_MPI_VO_Enable(0);
+    s32Ret = RK_MPI_VO_Enable(u32VoDev);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-
-    s32Ret = RK_MPI_VO_GetPubAttr(3, &VoPubAttr);
-    if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
-    }
-
-    VoPubAttr.enIntfType = VO_INTF_MIPI;
-    VoPubAttr.enIntfSync = VO_OUTPUT_DEFAULT;
-
-    s32Ret = RK_MPI_VO_SetPubAttr(3, &VoPubAttr);
-    if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
-    }
-    s32Ret = RK_MPI_VO_Enable(3);
-    if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
-    }
-
-    s32Ret = RK_MPI_VO_SetLayerAttr(0, &stLayerAttr);
+    s32Ret = RK_MPI_VO_SetLayerAttr(4, &stLayerAttr);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_SetLayerAttr failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-
-    RK_MPI_VO_SetLayerPriority(0, 7);
-
-    stLayerAttr.stDispRect.u32Width = MIPI_W;
-    stLayerAttr.stDispRect.u32Height = MIPI_H;
-    stLayerAttr.stImageSize.u32Width = MIPI_W;
-    stLayerAttr.stImageSize.u32Height = MIPI_H;
-    s32Ret = RK_MPI_VO_SetLayerAttr(1, &stLayerAttr);
+    RK_MPI_VO_SetLayerPriority(VO_LAYER_NUM1, 7);
+    stLayerAttr.enPixFormat = LAYER_FMT2;
+    stLayerAttr.stDispRect.s32X = DISP_X2;
+    stLayerAttr.stDispRect.s32Y = DISP_Y2;
+    stLayerAttr.u32DispFrmRt = 30;
+    stLayerAttr.stDispRect.u32Width = DISP_W2;
+    stLayerAttr.stDispRect.u32Height = DISP_H2;
+    stLayerAttr.stImageSize.u32Width = DISP_W2;
+    stLayerAttr.stImageSize.u32Height = DISP_H2;
+    s32Ret = RK_MPI_VO_SetLayerAttr(u32VoLayer, &stLayerAttr);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_SetLayerAttr failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-
-    RK_MPI_VO_SetLayerPriority(1, 7);
-    RK_MPI_VO_SetLayerSpliceMode(1, VO_SPLICE_MODE_RGA);
-
-    s32Ret = RK_MPI_VO_EnableLayer(0);
+    RK_MPI_VO_SetLayerPriority(u32VoLayer, 7);
+    RK_MPI_VO_SetLayerSpliceMode(u32VoLayer, VO_SPLICE_MODE_RGA);
+    s32Ret = RK_MPI_VO_EnableLayer(VO_LAYER_NUM1);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_EnableLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-
-    s32Ret = RK_MPI_VO_EnableLayer(1);
+    s32Ret = RK_MPI_VO_EnableLayer(u32VoLayer);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_EnableLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-
     for (int i = 0; i < VO_CH_CNT; i++) {
-        stChnAttr.stRect.u32Width = HDMI_W / (VO_CH_CNT / 2);
-        stChnAttr.stRect.u32Height = HDMI_H / (VO_CH_CNT / 2);
+        stChnAttr.stRect.u32Width = DISP_W1 / (VO_CH_CNT / 2);
+        stChnAttr.stRect.u32Height = DISP_H1 / (VO_CH_CNT / 2);
         stChnAttr.stRect.s32X = (i % (VO_CH_CNT / 2)) * stChnAttr.stRect.u32Width;
         stChnAttr.stRect.s32Y = (i / (VO_CH_CNT / 2)) * stChnAttr.stRect.u32Height;
         stChnAttr.u32Priority = i;
         stChnAttr.u32FgAlpha = 128;
         stChnAttr.u32BgAlpha = 0;
-
-        s32Ret = RK_MPI_VO_SetChnAttr(0, i, &stChnAttr);
+        s32Ret = RK_MPI_VO_SetChnAttr(VO_LAYER_NUM1, i, &stChnAttr);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("set chn Attr failed,s32Ret:%x\n", s32Ret);
             return RK_FAILURE;
         }
-
-        stChnAttr.stRect.u32Width = MIPI_W / (VO_CH_CNT / 2);
-        stChnAttr.stRect.u32Height = MIPI_H / (VO_CH_CNT / 2);
+        stChnAttr.stRect.u32Width = DISP_W2 / (VO_CH_CNT / 2);
+        stChnAttr.stRect.u32Height = DISP_H2 / (VO_CH_CNT / 2);
         stChnAttr.stRect.s32X = (i % (VO_CH_CNT / 2)) * stChnAttr.stRect.u32Width;
         stChnAttr.stRect.s32Y = (i / (VO_CH_CNT / 2)) * stChnAttr.stRect.u32Height;
-        s32Ret = RK_MPI_VO_SetChnAttr(1, i, &stChnAttr);
+        s32Ret = RK_MPI_VO_SetChnAttr(u32VoLayer, i, &stChnAttr);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("set chn Attr failed,s32Ret:%x\n", s32Ret);
             return RK_FAILURE;
         }
     }
-
     return s32Ret;
 }
-
 static RK_S32 destory_vo(void) {
-
     RK_S32 s32Ret = RK_SUCCESS;
+    RK_U32 u32VoLayer = VO_LAYER_NUM2;
+    RK_U32 u32VoDev = VO_DEV_NUM2;
 
-    s32Ret = RK_MPI_VO_DisableLayer(0);
+    RKSocType socType = TEST_COMM_GetSocType();
+    if (socType == RK_SOC_3572) {
+        u32VoLayer = 5;
+        u32VoDev = 1;
+    }
+
+    s32Ret = RK_MPI_VO_DisableLayer(VO_LAYER_NUM1);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_DisableLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-    s32Ret = RK_MPI_VO_DisableLayer(1);
+    s32Ret = RK_MPI_VO_DisableLayer(u32VoLayer);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_DisableLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-    s32Ret = RK_MPI_VO_Disable(0);
+    s32Ret = RK_MPI_VO_Disable(VO_DEV_NUM1);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-    s32Ret = RK_MPI_VO_Disable(3);
+    s32Ret = RK_MPI_VO_Disable(u32VoDev);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-    s32Ret = RK_MPI_VO_UnBindLayer(0, 0);
+    s32Ret = RK_MPI_VO_UnBindLayer(VO_LAYER_NUM1, VO_DEV_NUM1);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_UnBindLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
     }
-
-    s32Ret = RK_MPI_VO_UnBindLayer(1, 3);
+    s32Ret = RK_MPI_VO_UnBindLayer(u32VoLayer, u32VoDev);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VO_UnBindLayer failed,s32Ret:%x\n", s32Ret);
         return RK_FAILURE;
@@ -414,7 +437,6 @@ static RK_S32 destory_vo(void) {
     }
     return s32Ret;
 }
-
 static RK_S32 create_vi(TEST_ALL_CTX_S *ctx) {
     RK_S32 s32Ret = RK_FAILURE;
     VI_DEV_ATTR_S stDevAttr;
@@ -481,17 +503,14 @@ static RK_S32 create_vi(TEST_ALL_CTX_S *ctx) {
 __FAILED:
     return s32Ret;
 }
-
 static RK_S32 destroy_vi() {
     RK_S32 s32Ret = RK_FAILURE;
     s32Ret = RK_MPI_VI_DisableChn(0, 0);
-    RK_LOGE("RK_MPI_VI_DisableChn pipe=%d ret:%x", 0, s32Ret);
-
+    RK_LOGI("RK_MPI_VI_DisableChn pipe=%d ret:%x", 0, s32Ret);
     s32Ret = RK_MPI_VI_DisableDev(0);
-    RK_LOGE("RK_MPI_VI_DisableDev device=%d ret:%x", 0, s32Ret);
+    RK_LOGI("RK_MPI_VI_DisableDev device=%d ret:%x", 0, s32Ret);
     return s32Ret;
 }
-
 static RK_S32 create_venc(TEST_ALL_CTX_S *ctx) {
     VENC_RECV_PIC_PARAM_S stRecvParam;
     VENC_CHN_ATTR_S stAttr;
@@ -500,6 +519,7 @@ static RK_S32 create_venc(TEST_ALL_CTX_S *ctx) {
     stAttr.stVencAttr.enPixelFormat = RK_FMT_YUV420SP;
     stAttr.stRcAttr.enRcMode = VENC_RC_MODE_H264CBR;
     stAttr.stRcAttr.stH264Cbr.u32Gop = 60;
+    stAttr.stRcAttr.stH264Cbr.u32BitRate = 10 * 1024;
     stAttr.stVencAttr.u32PicWidth = ctx->u32SrcWidth;
     stAttr.stVencAttr.u32PicHeight = ctx->u32SrcHeight;
     stAttr.stVencAttr.u32VirWidth = ctx->u32SrcWidth;
@@ -511,7 +531,6 @@ static RK_S32 create_venc(TEST_ALL_CTX_S *ctx) {
     RK_MPI_VENC_StartRecvFrame(0, &stRecvParam);
     return RK_SUCCESS;
 }
-
 static RK_S32 destory_venc(void) {
     VENC_RECV_PIC_PARAM_S stRecvParam;
     VENC_CHN_ATTR_S stAttr;
@@ -520,16 +539,13 @@ static RK_S32 destory_venc(void) {
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-    RK_LOGE("destroy enc chn:%d", 0);
+    RK_LOGI("destroy enc chn:%d", 0);
     s32Ret = RK_MPI_VENC_DestroyChn(0);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("RK_MPI_VDEC_DestroyChn fail %x", s32Ret);
     }
     return RK_SUCCESS;
 }
-
-
-
 static RK_S32 create_vpss(RK_S32 s32Grp, RK_S32 s32OutChnNum, TEST_ALL_CTX_S *ctx) {
     RK_S32 s32Ret = RK_SUCCESS;
     VPSS_CHN VpssChn[VPSS_MAX_CHN_NUM] = { VPSS_CHN0, VPSS_CHN1, VPSS_CHN2, VPSS_CHN3 };
@@ -543,12 +559,10 @@ static RK_S32 create_vpss(RK_S32 s32Grp, RK_S32 s32OutChnNum, TEST_ALL_CTX_S *ct
     stGrpVpssAttr.stFrameRate.s32SrcFrameRate = -1;
     stGrpVpssAttr.stFrameRate.s32DstFrameRate = -1;
     stGrpVpssAttr.enCompressMode = COMPRESS_MODE_NONE;
-
     s32Ret = RK_MPI_VPSS_CreateGrp(s32Grp, &stGrpVpssAttr);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-
     for (RK_S32 i = 0; i < s32OutChnNum; i++) {
         memset(&stVpssChnAttr, 0, sizeof(VPSS_CHN_ATTR_S));
         stVpssChnAttr.enChnMode = VPSS_CHN_MODE_AUTO;
@@ -568,49 +582,39 @@ static RK_S32 create_vpss(RK_S32 s32Grp, RK_S32 s32OutChnNum, TEST_ALL_CTX_S *ct
             return s32Ret;
         }
     }
-
     s32Ret = RK_MPI_VPSS_SetVProcDev(s32Grp, VIDEO_PROC_DEV_RGA);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-
     s32Ret = RK_MPI_VPSS_StartGrp(s32Grp);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-
     return  RK_SUCCESS;
 }
-
 static RK_S32 destory_vpss(RK_S32 s32Grp, RK_S32 s32OutChnNum) {
     RK_S32 s32Ret = RK_SUCCESS;
     VPSS_CHN VpssChn[VPSS_MAX_CHN_NUM] = { VPSS_CHN0, VPSS_CHN1, VPSS_CHN2, VPSS_CHN3 };
-
     s32Ret = RK_MPI_VPSS_StopGrp(s32Grp);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-
     for (RK_S32 i = 0; i < s32OutChnNum; i++) {
         s32Ret = RK_MPI_VPSS_DisableChn(s32Grp, VpssChn[i]);
         if (s32Ret != RK_SUCCESS) {
             return s32Ret;
         }
     }
-
     s32Ret = RK_MPI_VPSS_DisableBackupFrame(s32Grp);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-
     s32Ret = RK_MPI_VPSS_DestroyGrp(s32Grp);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-
     return  RK_SUCCESS;
 }
-
 RK_S32 unit_test_mpi_all(TEST_ALL_CTX_S *ctx) {
     MPP_CHN_S stSrcChn, stDestChn;
     RK_S32 s32Ret = RK_FAILURE;
@@ -618,104 +622,102 @@ RK_S32 unit_test_mpi_all(TEST_ALL_CTX_S *ctx) {
     TEST_ALL_CTX_S vdecCtx[VDEC_CH_CNT];
     pthread_t vdecThread[VDEC_CH_CNT];
 
+    RK_U32 u32VoLayer = VO_LAYER_NUM2;
+    RK_U32 u32VoDev = VO_DEV_NUM2;
+
+    RKSocType socType = TEST_COMM_GetSocType();
+    if (socType == RK_SOC_3572) {
+        u32VoLayer = 5;
+        u32VoDev = 1;
+    }
+
     for (u32Ch = 0; u32Ch < VDEC_CH_CNT; u32Ch++) {
         ctx->u32ChnIndex = u32Ch;
         memcpy(&(vdecCtx[u32Ch]), ctx, sizeof(TEST_ALL_CTX_S));
-
         // Does not support JPEG stream framing, read the size of one picture at a time
         // and send it to the decoder.
         mpi_create_stream_mode(&vdecCtx[u32Ch], u32Ch);
         if (u32Ch < VDEC_CH_CNT - 1)
             pthread_create(&vdecThread[u32Ch], 0, mpi_send_stream, reinterpret_cast<void *>(&vdecCtx[u32Ch]));
     }
-
-    //create vo layer 0, layer 1, chn 0 -- 3
+    //create vo layer 4, layer 5, chn 0 -- 3
     s32Ret = create_vo(ctx);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("create vo ch failed");
         return -1;
     }
-
     //create vi 0, 0
     s32Ret = create_vi(ctx);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("create vi ch failed");
         return -1;
     }
-
     //create vpss grp 0, chn 0 -- 1
     s32Ret = create_vpss(0, 2, ctx);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("create vpss ch failed");
         return -1;
     }
-
     //create venc 0, 0
     s32Ret = create_venc(ctx);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("create venc ch failed");
         return -1;
     }
-
-    // bind vdec[0] to vo [0, 0] [1, 0]
-    // bind vdec[1] to vo [0, 1] [1, 1]
+    // bind vdec[0] to vo [VO_LAYER_NUM1, 0] [VO_LAYER_NUM2, 0]
+    // bind vdec[1] to vo [VO_LAYER_NUM1, 1] [VO_LAYER_NUM2, 1]
     for (int i = 0; i < VDEC_CH_CNT; i++) {
         stSrcChn.enModId    = RK_ID_VDEC;
         stSrcChn.s32DevId   = 0;
         stSrcChn.s32ChnId   = i;
         stDestChn.enModId   = RK_ID_VO;
-        stDestChn.s32DevId  = 0;
+        stDestChn.s32DevId  = VO_LAYER_NUM1;
         stDestChn.s32ChnId  = i;
         s32Ret = RK_MPI_SYS_Bind(&stSrcChn, &stDestChn);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("vi band vo fail:%x", s32Ret);
             return -1;
         }
-
         stDestChn.enModId   = RK_ID_VO;
-        stDestChn.s32DevId  = 1;
+        stDestChn.s32DevId  = u32VoLayer;
         stDestChn.s32ChnId  = i;
         s32Ret = RK_MPI_SYS_Bind(&stSrcChn, &stDestChn);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("vi band vo fail:%x", s32Ret);
             return -1;
         }
-
         // enable vo
-        s32Ret = RK_MPI_VO_EnableChn(0, i);
+        s32Ret = RK_MPI_VO_EnableChn(VO_LAYER_NUM1, i);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("Enalbe vo chn failed, s32Ret = %d\n", s32Ret);
             return -1;
         }
-        s32Ret = RK_MPI_VO_EnableChn(1, i);
+        s32Ret = RK_MPI_VO_EnableChn(u32VoLayer, i);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("Enalbe vo chn failed, s32Ret = %d\n", s32Ret);
             return -1;
         }
     }
-
-    //bind vi[0] to vo [0, 2] [1, 2]
+    //bind vi[0] to vo [VO_LAYER_NUM1, 2] [VO_LAYER_NUM2, 2]
     stSrcChn.enModId    = RK_ID_VI;
     stSrcChn.s32DevId   = 0;
     stSrcChn.s32ChnId   = 0;
     stDestChn.enModId   = RK_ID_VO;
-    stDestChn.s32DevId  = 0;
+    stDestChn.s32DevId  = VO_LAYER_NUM1;
     stDestChn.s32ChnId  = VDEC_CH_CNT;
     s32Ret = RK_MPI_SYS_Bind(&stSrcChn, &stDestChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vi band vo fail:%x", s32Ret);
         return -1;
     }
-
     stDestChn.enModId   = RK_ID_VO;
-    stDestChn.s32DevId  = 1;
+    stDestChn.s32DevId  = u32VoLayer;
     stDestChn.s32ChnId  = VDEC_CH_CNT;
     s32Ret = RK_MPI_SYS_Bind(&stSrcChn, &stDestChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vi band vo fail:%x", s32Ret);
         return -1;
     }
-
     //bind vi [0, 0] to vpss grp 0
     stDestChn.enModId   = RK_ID_VPSS;
     stDestChn.s32DevId  = 0;
@@ -725,7 +727,6 @@ RK_S32 unit_test_mpi_all(TEST_ALL_CTX_S *ctx) {
         RK_LOGE("vi band vpss fail:%x", s32Ret);
         return -1;
     }
-
     //bind vpss ch 0 to venc 0
     stSrcChn.enModId    = RK_ID_VPSS;
     stSrcChn.s32DevId   = 0;
@@ -738,7 +739,6 @@ RK_S32 unit_test_mpi_all(TEST_ALL_CTX_S *ctx) {
         RK_LOGE("vpss ch 0 band venc fail:%x", s32Ret);
         return -1;
     }
-
     //bind venc 0 to vdec 1
     stSrcChn.enModId    = RK_ID_VENC;
     stSrcChn.s32DevId   = 0;
@@ -751,114 +751,104 @@ RK_S32 unit_test_mpi_all(TEST_ALL_CTX_S *ctx) {
         RK_LOGE("vpss ch 0 band venc fail:%x", s32Ret);
         return -1;
     }
-
-    //bind vpss ch 1 to vo [0, 3] [1, 3]
+    //bind vpss ch 1 to vo [VO_LAYER_NUM1, 3] [VO_LAYER_NUM2, 3]
     stSrcChn.enModId    = RK_ID_VPSS;
     stSrcChn.s32DevId   = 0;
     stSrcChn.s32ChnId   = 1;
     stDestChn.enModId   = RK_ID_VO;
-    stDestChn.s32DevId  = 0;
+    stDestChn.s32DevId  = VO_LAYER_NUM1;
     stDestChn.s32ChnId  = VDEC_CH_CNT + 1;
     s32Ret = RK_MPI_SYS_Bind(&stSrcChn, &stDestChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vpss ch 0 band vo fail:%x", s32Ret);
         return -1;
     }
-
     stDestChn.enModId   = RK_ID_VO;
-    stDestChn.s32DevId  = 1;
+    stDestChn.s32DevId  = u32VoLayer;
     stDestChn.s32ChnId  = VDEC_CH_CNT + 1;
     s32Ret = RK_MPI_SYS_Bind(&stSrcChn, &stDestChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vpss ch 0 band vo fail:%x", s32Ret);
         return -1;
     }
-
     // enable vo
-    s32Ret = RK_MPI_VO_EnableChn(0, VDEC_CH_CNT);
+    s32Ret = RK_MPI_VO_EnableChn(VO_LAYER_NUM1, VDEC_CH_CNT);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("Enalbe vo %d chn failed, s32Ret = %d\n", VDEC_CH_CNT, s32Ret);
         return -1;
     }
-    s32Ret = RK_MPI_VO_EnableChn(0, VDEC_CH_CNT + 1);
+    s32Ret = RK_MPI_VO_EnableChn(VO_LAYER_NUM1, VDEC_CH_CNT + 1);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("Enalbe vo chn failed, s32Ret = %d\n", VDEC_CH_CNT + 1, s32Ret);
         return -1;
     }
-    s32Ret = RK_MPI_VO_EnableChn(1, VDEC_CH_CNT);
+    s32Ret = RK_MPI_VO_EnableChn(u32VoLayer, VDEC_CH_CNT);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("Enalbe vo %d chn failed, s32Ret = %d\n", VDEC_CH_CNT, s32Ret);
         return -1;
     }
-    s32Ret = RK_MPI_VO_EnableChn(1, VDEC_CH_CNT + 1);
+    s32Ret = RK_MPI_VO_EnableChn(u32VoLayer, VDEC_CH_CNT + 1);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("Enalbe vo chn failed, s32Ret = %d\n", VDEC_CH_CNT + 1, s32Ret);
         return -1;
     }
-
     //destory
     for (u32Ch = 0; u32Ch < VDEC_CH_CNT - 1; u32Ch++) {
         pthread_join(vdecThread[u32Ch], RK_NULL);
     }
-
     for (int i = 0; i < VDEC_CH_CNT; i++) {
         stSrcChn.enModId    = RK_ID_VDEC;
         stSrcChn.s32DevId   = 0;
         stSrcChn.s32ChnId   = i;
         stDestChn.enModId   = RK_ID_VO;
-        stDestChn.s32DevId  = 0;
+        stDestChn.s32DevId  = VO_LAYER_NUM1;
         stDestChn.s32ChnId  = i;
         s32Ret = RK_MPI_SYS_UnBind(&stSrcChn, &stDestChn);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("vi unband vo fail:%x", s32Ret);
             return -1;
         }
-
         stDestChn.enModId   = RK_ID_VO;
-        stDestChn.s32DevId  = 1;
+        stDestChn.s32DevId  = u32VoLayer;
         stDestChn.s32ChnId  = i;
         s32Ret = RK_MPI_SYS_UnBind(&stSrcChn, &stDestChn);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("vi band vo fail:%x", s32Ret);
             return -1;
         }
-
         // disable vo
-        s32Ret = RK_MPI_VO_DisableChn(0, i);
+        s32Ret = RK_MPI_VO_DisableChn(VO_LAYER_NUM1, i);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("Enalbe vo chn failed, s32Ret = %d\n", s32Ret);
             return -1;
         }
-        s32Ret = RK_MPI_VO_DisableChn(1, i);
+        s32Ret = RK_MPI_VO_DisableChn(u32VoLayer, i);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("Enalbe vo chn failed, s32Ret = %d\n", s32Ret);
             return -1;
         }
-        mpi_destory_vdec(&vdecCtx[u32Ch], u32Ch);
+        mpi_destory_vdec(&vdecCtx[i], i);
     }
-
-    //unbind vi[0] to vo [0, 2] [1, 2]
+    //unbind vi[0] to vo [VO_LAYER_NUM1, 2] [VO_LAYER_NUM2, 2]
     stSrcChn.enModId    = RK_ID_VI;
     stSrcChn.s32DevId   = 0;
     stSrcChn.s32ChnId   = 0;
     stDestChn.enModId   = RK_ID_VO;
-    stDestChn.s32DevId  = 0;
+    stDestChn.s32DevId  = VO_LAYER_NUM1;
     stDestChn.s32ChnId  = VDEC_CH_CNT;
     s32Ret = RK_MPI_SYS_UnBind(&stSrcChn, &stDestChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vi band vo fail:%x", s32Ret);
         return -1;
     }
-
     stDestChn.enModId   = RK_ID_VO;
-    stDestChn.s32DevId  = 1;
+    stDestChn.s32DevId  = u32VoLayer;
     stDestChn.s32ChnId  = VDEC_CH_CNT;
     s32Ret = RK_MPI_SYS_UnBind(&stSrcChn, &stDestChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vi unband vo fail:%x", s32Ret);
         return -1;
     }
-
     //bind vi [0, 0] to vpss grp 0
     stDestChn.enModId   = RK_ID_VPSS;
     stDestChn.s32DevId  = 0;
@@ -868,7 +858,6 @@ RK_S32 unit_test_mpi_all(TEST_ALL_CTX_S *ctx) {
         RK_LOGE("vi unband vpss fail:%x", s32Ret);
         return -1;
     }
-
     //bind vpss ch 0 to venc 0
     stSrcChn.enModId    = RK_ID_VPSS;
     stSrcChn.s32DevId   = 0;
@@ -881,7 +870,6 @@ RK_S32 unit_test_mpi_all(TEST_ALL_CTX_S *ctx) {
         RK_LOGE("vpss ch 0 unband venc fail:%x", s32Ret);
         return -1;
     }
-
     //unbind venc 0 to vdec 1
     stSrcChn.enModId    = RK_ID_VENC;
     stSrcChn.s32DevId   = 0;
@@ -894,58 +882,53 @@ RK_S32 unit_test_mpi_all(TEST_ALL_CTX_S *ctx) {
         RK_LOGE("vpss ch 0 unband venc fail:%x", s32Ret);
         return -1;
     }
-
-    //unbind vpss ch 1 to vo [0, 3] [1, 3]
+    //unbind vpss ch 1 to vo [VO_LAYER_NUM1, 3] [VO_LAYER_NUM2, 3]
     stSrcChn.enModId    = RK_ID_VPSS;
     stSrcChn.s32DevId   = 0;
     stSrcChn.s32ChnId   = 1;
     stDestChn.enModId   = RK_ID_VO;
-    stDestChn.s32DevId  = 0;
+    stDestChn.s32DevId  = VO_LAYER_NUM1;
     stDestChn.s32ChnId  = VDEC_CH_CNT + 1;
     s32Ret = RK_MPI_SYS_UnBind(&stSrcChn, &stDestChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vpss ch 0 unband vo fail:%x", s32Ret);
         return -1;
     }
-
     stDestChn.enModId   = RK_ID_VO;
-    stDestChn.s32DevId  = 1;
+    stDestChn.s32DevId  = u32VoLayer;
     stDestChn.s32ChnId  = VDEC_CH_CNT + 1;
     s32Ret = RK_MPI_SYS_UnBind(&stSrcChn, &stDestChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vpss ch 0 unband vo fail:%x", s32Ret);
         return -1;
     }
-
     // enable vo
-    s32Ret = RK_MPI_VO_DisableChn(0, VDEC_CH_CNT);
+    s32Ret = RK_MPI_VO_DisableChn(VO_LAYER_NUM1, VDEC_CH_CNT);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("Disable vo %d chn failed, s32Ret = %d\n", VDEC_CH_CNT, s32Ret);
         return -1;
     }
-    s32Ret = RK_MPI_VO_DisableChn(0, VDEC_CH_CNT + 1);
+    s32Ret = RK_MPI_VO_DisableChn(VO_LAYER_NUM1, VDEC_CH_CNT + 1);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("Disable vo chn failed, s32Ret = %d\n", VDEC_CH_CNT + 1, s32Ret);
         return -1;
     }
-    s32Ret = RK_MPI_VO_DisableChn(1, VDEC_CH_CNT);
+    s32Ret = RK_MPI_VO_DisableChn(u32VoLayer, VDEC_CH_CNT);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("Disable vo %d chn failed, s32Ret = %d\n", VDEC_CH_CNT, s32Ret);
         return -1;
     }
-    s32Ret = RK_MPI_VO_DisableChn(1, VDEC_CH_CNT + 1);
+    s32Ret = RK_MPI_VO_DisableChn(u32VoLayer, VDEC_CH_CNT + 1);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("Disable vo chn failed, s32Ret = %d\n", VDEC_CH_CNT + 1, s32Ret);
         return -1;
     }
-
     destroy_vi();
     destory_vpss(0, 2);
     destory_venc();
     destory_vo();
     return RK_SUCCESS;
 }
-
 static void mpi_all_test_show_options(const TEST_ALL_CTX_S *ctx) {
     RK_PRINT("cmd parse result:\n");
     RK_PRINT("video file name        : %s\n", ctx->srcFileUri);
@@ -959,23 +942,21 @@ static void mpi_all_test_show_options(const TEST_ALL_CTX_S *ctx) {
     RK_PRINT("vi height           : %d\n", ctx->u32SrcHeight1);
     return;
 }
-
 static const char *const usages[] = {
     "./rk_mpi_all_test -i /data/xxx.h264 -w 1920 -h 1080 -W 1920 -H 1080 -n /dev/vide20 -f 65543",
     NULL,
 };
-
 int main(int argc, const char **argv) {
     TEST_ALL_CTX_S ctx;
     memset(&ctx, 0, sizeof(TEST_ALL_CTX_S));
     ctx.s32LoopCount = 1;
-    ctx.u32ReadSize = 1024;
+    ctx.u32ReadSize = 10 * 1024;
     ctx.u32SrcWidth = 1920;
     ctx.u32SrcHeight = 1080;
     ctx.u32SrcWidth1 = 1920;
     ctx.u32SrcHeight1 = 1080;
     ctx.enCodecId = RK_VIDEO_ID_AVC;
-
+    ctx.aEntityName = NULL;
     struct argparse_option options[] = {
         OPT_HELP(),
         OPT_GROUP("basic options:"),
@@ -1003,36 +984,29 @@ int main(int argc, const char **argv) {
                    "131080:RK_FMT_RGB_BAYER_SBGGR_12BPP.....)", NULL, 0, 0),
         OPT_END(),
     };
-
     struct argparse argparse;
     argparse_init(&argparse, options, usages, 0);
     argparse_describe(&argparse, "\nselect a test case to run.",
                                  "\nuse --help for details.");
-
     argc = argparse_parse(&argparse, argc, argv);
     mpi_all_test_show_options(&ctx);
-
     if (check_options(&ctx)) {
         RK_LOGE("illegal input parameters");
         argparse_usage(&argparse);
         goto __FAILED;
     }
-
     if (RK_MPI_SYS_Init() != RK_SUCCESS) {
         goto __FAILED;
     }
-
     while (ctx.s32LoopCount > 0) {
         if (unit_test_mpi_all(&ctx) < 0) {
             goto __FAILED;
         }
         ctx.s32LoopCount--;
     }
-
     if (RK_MPI_SYS_Exit() != RK_SUCCESS) {
         goto __FAILED;
     }
-
     RK_LOGE("test running success!");
     return RK_SUCCESS;
 __FAILED:
@@ -1040,4 +1014,3 @@ __FAILED:
     pause();
     return RK_FAILURE;
 }
-

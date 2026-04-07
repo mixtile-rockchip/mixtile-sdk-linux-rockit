@@ -21,11 +21,15 @@
 #include <pthread.h>
 #include <signal.h>
 #include <fcntl.h>
+#ifndef HAVE_C_COMPILER
 #include <sys/poll.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#else
+#include "rk_osal.h"
+#endif
 
 #include "rk_mpi_avs.h"
 #include "rk_mpi_cal.h"
@@ -283,13 +287,20 @@ static RK_S32 destroy_vo(VO_CFG_S *ctx) {
     s32Ret = RK_MPI_VO_UnBindLayer(VoLayer, VoDev);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vo [%d, %d, %d] RK_MPI_VO_UnBindLayer failed: %#x!",
-                VoDev, VoLayer, VoChn, s32Ret);
+                VoDev, VoLayer, VoChn);
         return s32Ret;
     }
     RK_LOGV("vo [%d, %d, %d] RK_MPI_VO_UnBindLayer already.",
             VoDev, VoLayer, VoChn);
 
-    RK_MPI_VO_CloseFd();
+    s32Ret = RK_MPI_VO_CloseFd();
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("vo [%d, %d, %d] RK_MPI_VO_CloseFd failed: %#x!",
+                VoDev, VoLayer, VoChn);
+        return s32Ret;
+    }
+    RK_LOGV("vo [%d, %d, %d] RK_MPI_VO_CloseFd already.",
+            VoDev, VoLayer, VoChn);
 
     return s32Ret;
 }
@@ -791,7 +802,7 @@ RK_S32 main(int argc, const char **argv) {
         OPT_STRING('o', "output", &(ctx.dstFilePath),
                     "output file path. e.g.(/userdata/res/). default(NULL).", NULL, 0, 0),
         OPT_INTEGER('\0', "test_mode", &(ctx.enTestMode),
-                    "test mode. default(0. 0: avs single mod test, 1: multi mods bind test).", NULL, 0, 0),
+                    "test mode. default(0. 0: avs single mod test, 1: avs -> vo, 2: avs -> vpss -> venc).", NULL, 0, 0),
         OPT_INTEGER('n', "loop_count", &(ctx.s32LoopCount),
                     "loop running count. default(1).", NULL, 0, 0),
         OPT_INTEGER('g', "group_count", &(ctx.s32GrpNum),
@@ -865,18 +876,18 @@ RK_S32 main(int argc, const char **argv) {
                     "rotation in the yaw direction. default(0).", NULL, 0, 0),
         OPT_INTEGER('\0', "pitch", &(ctx.stRotation.s32Pitch),
                     "rotation in the pitch direction. default(0).", NULL, 0, 0),
-        OPT_INTEGER('\0', "distance", &(ctx.fDistance),
+        OPT_INTEGER('\0', "roll", &(ctx.stRotation.s32Roll),
+                    "rotation in the roll direction. default(0).", NULL, 0, 0),
+        OPT_FLOAT('\0', "distance", &(ctx.fDistance),
                     "optimal stitch distance. default(1.0).", NULL, 0, 0),
         OPT_INTEGER('\0', "src_grp_rate", &(ctx.s32SrcGrpRate),
                     "src avs group frame rate, default(-1).", NULL, 0, 0),
         OPT_INTEGER('\0', "dst_grp_rate", &(ctx.s32DstGrpRate),
                     "dst avs group frame rate, default(-1).", NULL, 0, 0),
         OPT_INTEGER('d', "chn_depth", &(ctx.u32ChnDepth),
-                    "channel output depth, default(3)", NULL, 0, 0),
+                    "channel output depth, default(1)", NULL, 0, 0),
         OPT_INTEGER('b', "chn_buf_cnt", &(ctx.u32FrameBufCnt),
                     "channel output buf cnt, default(3)", NULL, 0, 0),
-        OPT_INTEGER('\0', "roll", &(ctx.stRotation.s32Roll),
-                    "rotation in the roll direction. default(0).", NULL, 0, 0),
         OPT_INTEGER('\0', "src_chn_rate", &(ctx.s32SrcChnRate),
                     "src avs channel frame rate, default(-1).", NULL, 0, 0),
         OPT_INTEGER('\0', "dst_chn_rate", &(ctx.s32DstChnRate),
@@ -886,6 +897,8 @@ RK_S32 main(int argc, const char **argv) {
         OPT_GROUP("external options:"),
         OPT_BOOLEAN('\0', "get_final_lut", &(ctx.bGetFinalLut),
                     "whether get final lut, default(0, 0: Disable, 1: Enable).", NULL, 0, 0),
+        OPT_STRING('\0', "json_path",  &(ctx.jsonPath),
+                    "json file path. e.g.(/userdata/rkAlgAvsJson.json). default(NULL).", NULL, 0, 0),
         OPT_END(),
     };
 

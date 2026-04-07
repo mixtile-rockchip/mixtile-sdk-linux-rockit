@@ -23,7 +23,6 @@
 #include "rk_mpi_vdec.h"
 
 #include "test_comm_app_vdec.h"
-#include "test_comm_vdec.h"
 #include "test_comm_utils.h"
 
 #define MAX_TIME_OUT_MS     40
@@ -91,53 +90,6 @@ static void* TEST_COMM_APP_VDEC_GetFrameProcCB(void *pArgs) {
     return RK_NULL;
 }
 
-static RK_S32 TEST_COMM_APP_VDEC_StartBySend(TEST_VDEC_CFG_S *pstCfg) {
-    RK_S32 s32Ret = RK_SUCCESS;
-    VDEC_CHN_ATTR_S stVdecAttr;
-    VDEC_CHN_PARAM_S stVdecParam;
-    STREAM_INFO_S *pstStreamInfo;
-
-    pstStreamInfo = (STREAM_INFO_S *)malloc(sizeof(STREAM_INFO_S));
-    memset(pstStreamInfo, 0, sizeof(STREAM_INFO_S));
-    memset(&stVdecAttr, 0, sizeof(VDEC_CHN_ATTR_S));
-    memset(&stVdecParam, 0, sizeof(VDEC_CHN_PARAM_S));
-
-    pstCfg->stStream.pstStreamInfo = pstStreamInfo;
-    pstStreamInfo->VdecChn = pstCfg->s32VdecChn;
-    s32Ret = TEST_COMM_TmdParserOpen(pstCfg->stStream.pSrcFilePath, pstStreamInfo);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to open uri %s", pstCfg->stStream.pSrcFilePath);
-        return s32Ret;
-    }
-
-    stVdecAttr.enMode = pstCfg->enVideoMode;
-    stVdecAttr.enType = pstStreamInfo->enCodecId;
-    stVdecAttr.u32PicWidth = pstStreamInfo->u32PicWidth;
-    stVdecAttr.u32PicHeight = pstStreamInfo->u32PicHeight;
-    stVdecParam.enType = pstStreamInfo->enCodecId;
-    stVdecParam.stVdecVideoParam.enCompressMode = (COMPRESS_MODE_E)pstCfg->u32CompressMode;
-
-    s32Ret = TEST_VDEC_Start(pstCfg->s32VdecChn, &stVdecAttr, &stVdecParam, pstCfg->enDispMode);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to start vdec %d", pstCfg->s32VdecChn);
-        return s32Ret;
-    }
-
-    s32Ret = TEST_VDEC_SetReadLoopCount(pstCfg->s32VdecChn, pstCfg->stStream.s32ReadLoopCnt);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to set loop count");
-        return s32Ret;
-    }
-
-    s32Ret = TEST_VDEC_StartSendStream(pstCfg->s32VdecChn, pstStreamInfo);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to start send stream");
-        return s32Ret;
-    }
-
-    return RK_SUCCESS;
-}
-
 static RK_S32 TEST_COMM_APP_VDEC_StartByBind(TEST_VDEC_CFG_S *pstCfg) {
     RK_S32 s32Ret = RK_SUCCESS;
     VDEC_CHN_ATTR_S stVdecAttr;
@@ -176,40 +128,10 @@ static RK_S32 TEST_COMM_APP_VDEC_StartByBind(TEST_VDEC_CFG_S *pstCfg) {
 RK_S32 TEST_COMM_APP_VDEC_Start(TEST_VDEC_CFG_S *pstCfg) {
     if (pstCfg->enVdecSource == TEST_MPI_SOURCE_BIND) {
         return TEST_COMM_APP_VDEC_StartByBind(pstCfg);
-    } else if (pstCfg->enVdecSource == TEST_MPI_SOURCE_SEND) {
-        return TEST_COMM_APP_VDEC_StartBySend(pstCfg);
     } else {
         RK_LOGE("error vdec input source type %d", pstCfg->enVdecSource);
         return RK_FAILURE;
     }
-}
-
-static RK_S32 TEST_COMM_APP_VDEC_StopBySend(TEST_VDEC_CFG_S *pstCfg) {
-    RK_S32 s32Ret = RK_SUCCESS;
-    STREAM_INFO_S *pstStreamInfo = pstCfg->stStream.pstStreamInfo;
-
-    if (pstStreamInfo == RK_NULL) {
-        RK_LOGE("vdec %d is not started", pstCfg->s32VdecChn);
-        return RK_FAILURE;
-    }
-
-    s32Ret = TEST_VDEC_StopSendStream(pstCfg->s32VdecChn);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to stop %d vdec send stream", pstCfg->s32VdecChn);
-    }
-    s32Ret = TEST_VDEC_Stop(pstCfg->s32VdecChn);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to stop %d vdec channel", pstCfg->s32VdecChn);
-    }
-    s32Ret = TEST_COMM_TmdParserClose(pstStreamInfo);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to close stream");
-    }
-
-    free(pstCfg->stStream.pstStreamInfo);
-    pstCfg->stStream.pstStreamInfo = RK_NULL;
-
-    return s32Ret;
 }
 
 static RK_S32 TEST_COMM_APP_VDEC_StopByBind(TEST_VDEC_CFG_S *pstCfg) {
@@ -236,8 +158,6 @@ static RK_S32 TEST_COMM_APP_VDEC_StopByBind(TEST_VDEC_CFG_S *pstCfg) {
 RK_S32 TEST_COMM_APP_VDEC_Stop(TEST_VDEC_CFG_S *pstCfg) {
     if (pstCfg->enVdecSource == TEST_MPI_SOURCE_BIND) {
         return TEST_COMM_APP_VDEC_StopByBind(pstCfg);
-    } else if (pstCfg->enVdecSource == TEST_MPI_SOURCE_SEND) {
-        return TEST_COMM_APP_VDEC_StopBySend(pstCfg);
     } else {
         RK_LOGE("error vdec input source type %d", pstCfg->enVdecSource);
         return RK_FAILURE;
@@ -252,15 +172,21 @@ RK_S32 TEST_COMM_APP_VDEC_StartProcWithDstChn(TEST_VDEC_CFG_S *pstCfg, MPP_CHN_S
     stSrcChn.s32DevId = 0;
     stSrcChn.s32ChnId = pstCfg->s32VdecChn;
 
-    s32Ret = RK_MPI_SYS_Bind(&stSrcChn, pstDestChn);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to bind with %#x", s32Ret);
-        return s32Ret;
-    }
+    // s32Ret = RK_MPI_SYS_Bind(&stSrcChn, pstDestChn);
+    // if (s32Ret != RK_SUCCESS) {
+    //     RK_LOGE("failed to bind with %#x", s32Ret);
+    //     return s32Ret;
+    // }
 
     s32Ret = TEST_COMM_APP_VDEC_Start(pstCfg);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("failed to start proc with dst channel %#x", s32Ret);
+        return s32Ret;
+    }
+
+    s32Ret = RK_MPI_SYS_Bind(&stSrcChn, pstDestChn);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("failed to bind with %#x", s32Ret);
         return s32Ret;
     }
 

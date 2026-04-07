@@ -31,6 +31,7 @@
 #include "test_comm_argparse.h"
 
 #define USE_AO_MIXER 0
+#define VQE_FRAME_TIME_MS  16
 
 typedef struct _rkMpiAOCtx {
     const char *srcFilePath;
@@ -43,8 +44,8 @@ typedef struct _rkMpiAOCtx {
     RK_S32      s32DeviceChannel;
     RK_S32      s32BitWidth;
     RK_S32      s32DevId;
-    RK_S32      s32PeriodCount;
-    RK_S32      s32PeriodSize;
+    RK_S32      s32FrameNumber;
+    RK_S32      s32FrameLength;
     char       *chCardName;
     RK_S32      s32ChnIndex;
     RK_S32      s32SetVolumeCurve;
@@ -64,6 +65,7 @@ typedef struct _rkMpiAOCtx {
     RK_S32      s32GetPubAttr;
     RK_S32      s32LoopbackMode;
     RK_S32      s32VqeEnable;
+    RK_S32      s32ReloadEnable;
     const char *pVqeCfgPath;
 } TEST_AO_CTX_S;
 
@@ -90,8 +92,7 @@ static AUDIO_SOUND_MODE_E find_sound_mode(RK_S32 ch) {
         channel = AUDIO_SOUND_MODE_STEREO;
         break;
       default:
-        RK_LOGE("channel = %d not support", ch);
-        return AUDIO_SOUND_MODE_BUTT;
+        channel = (AUDIO_SOUND_MODE_E)ch;
     }
 
     return channel;
@@ -109,6 +110,8 @@ static AUDIO_BIT_WIDTH_E find_bit_width(RK_S32 bit) {
       case 24:
         bitWidth = AUDIO_BIT_WIDTH_24;
         break;
+      case 32:
+        bitWidth = AUDIO_BIT_WIDTH_32;
       default:
         RK_LOGE("bitwidth(%d) not support", bit);
         return AUDIO_BIT_WIDTH_BUTT;
@@ -140,12 +143,9 @@ RK_S32 test_open_device_ao(TEST_AO_CTX_S *ctx) {
     aoAttr.enBitwidth = bitWidth;
     aoAttr.enSamplerate = (AUDIO_SAMPLE_RATE_E)ctx->s32ReSmpSampleRate;
     soundMode = find_sound_mode(ctx->s32Channel);
-    if (soundMode == AUDIO_SOUND_MODE_BUTT) {
-        goto __FAILED;
-    }
     aoAttr.enSoundmode = soundMode;
-    aoAttr.u32FrmNum = ctx->s32PeriodCount;
-    aoAttr.u32PtNumPerFrm = ctx->s32PeriodSize;
+    aoAttr.u32FrmNum = ctx->s32FrameNumber;
+    aoAttr.u32PtNumPerFrm = ctx->s32FrameLength;
 
     aoAttr.u32EXFlag = 0;
     aoAttr.u32ChnCnt = 2;
@@ -160,6 +160,7 @@ __FAILED:
 }
 
 RK_S32 test_init_ao_vqe(TEST_AO_CTX_S *params) {
+    RK_S32 ret = RK_SUCCESS;
     if (params->s32VqeEnable) {
         AO_VQE_CONFIG_S vqe_config;
         memset(&vqe_config, 0, sizeof(AO_VQE_CONFIG_S));
@@ -169,9 +170,17 @@ RK_S32 test_init_ao_vqe(TEST_AO_CTX_S *params) {
         }
 
         RK_LOGD("enCfgMode = %d", vqe_config.enCfgMode);
+        ret = RK_MPI_AO_SetVqeAttr(params->s32DevId, params->s32ChnIndex, &vqe_config);
+        if (ret) {
+            RK_LOGE("ao set vqe attr fail, aoChn = %d, reason = %X", params->s32ChnIndex, ret);
+            return ret;
+        }
 
-        RK_MPI_AO_EnableVqe(params->s32DevId, params->s32ChnIndex);
-        RK_MPI_AO_SetVqeAttr(params->s32DevId, params->s32ChnIndex, &vqe_config);
+        ret = RK_MPI_AO_EnableVqe(params->s32DevId, params->s32ChnIndex);
+        if (ret) {
+            RK_LOGE("ao enable vqe fail, aoChn = %d, reason = %X", params->s32ChnIndex, ret);
+            return ret;
+        }
     }
 
     return RK_SUCCESS;
@@ -180,7 +189,11 @@ RK_S32 test_init_ao_vqe(TEST_AO_CTX_S *params) {
 RK_S32 test_init_mpi_ao(TEST_AO_CTX_S *params) {
     RK_S32 result;
 
-    test_init_ao_vqe(params);
+    result = test_init_ao_vqe(params);
+    if (result != 0) {
+        RK_LOGE("ao enable vqe fail, aoChn = %d, reason = %X", params->s32ChnIndex, result);
+        return RK_FAILURE;
+    }
 
     if (params->s32SetTrackMode) {
         RK_LOGI("test info : set track mode = %d", params->s32SetTrackMode);
@@ -194,12 +207,14 @@ RK_S32 test_init_mpi_ao(TEST_AO_CTX_S *params) {
         return RK_FAILURE;
     }
 
-    // set sample rate of input data
-    result = RK_MPI_AO_EnableReSmp(params->s32DevId, params->s32ChnIndex,
-                                  (AUDIO_SAMPLE_RATE_E)params->s32ReSmpSampleRate);
-    if (result != 0) {
-        RK_LOGE("ao enable channel fail, reason = %x, aoChn = %d", result, params->s32ChnIndex);
-        return RK_FAILURE;
+    if (params->s32ReSmpSampleRate != params->s32SampleRate) {
+        // set sample rate of input data
+        result = RK_MPI_AO_EnableReSmp(params->s32DevId, params->s32ChnIndex,
+                                    (AUDIO_SAMPLE_RATE_E)params->s32ReSmpSampleRate);
+        if (result != 0) {
+            RK_LOGE("ao enable channel fail, reason = %x, aoChn = %d", result, params->s32ChnIndex);
+            return RK_FAILURE;
+        }
     }
 
     RK_LOGI("Set volume curve type: %d", params->s32SetVolumeCurve);
@@ -228,7 +243,6 @@ RK_S32 deinit_mpi_ao(AUDIO_DEV aoDevId, AO_CHN aoChn) {
     RK_S32 result = RK_MPI_AO_DisableReSmp(aoDevId, aoChn);
     if (result != 0) {
         RK_LOGE("ao disable resample fail, reason = %d", result);
-        return RK_FAILURE;
     }
 
     result = RK_MPI_AO_DisableChn(aoDevId, aoChn);
@@ -282,7 +296,9 @@ void* sendDataThread(void * ptr) {
     AUDIO_FRAME_S frame;
     RK_U64 timeStamp = 0;
     RK_S32 s32MilliSec = -1;
+    RK_S32 tmpFrameCount = 0;
     RK_S32 size = 0;
+    RK_S32 len = 1024, frameSize = 0;
     RK_S32 result = 0;
     FILE *file = RK_NULL;
     RK_LOGI("params->s32ChnIndex : %d", params->s32ChnIndex);
@@ -301,13 +317,23 @@ void* sendDataThread(void * ptr) {
         goto __EXIT;
     }
 
-    srcData = reinterpret_cast<RK_U8 *>(calloc(1024, sizeof(RK_U8)));
-    memset(srcData, 0, 1024);
+    if (params->s32VqeEnable && params->s32ReloadEnable) {
+        frameSize = params->s32Channel * params->s32BitWidth / 8;
+        tmpFrameCount = params->s32ReSmpSampleRate * VQE_FRAME_TIME_MS / 1000;
+        if ((tmpFrameCount % 4) != 0)
+            tmpFrameCount -= (tmpFrameCount % 4);
+
+        len = frameSize * tmpFrameCount;
+    }
+
+    srcData = reinterpret_cast<RK_U8 *>(calloc(len, sizeof(RK_U8)));
+    memset(srcData, 0, len);
     while (1) {
-        size = fread(srcData, 1, 1024, file);
+        size = fread(srcData, 1, len, file);
 
         frame.u32Len = size;
         frame.u64TimeStamp = timeStamp++;
+        frame.s32SampleRate = params->s32ReSmpSampleRate;
         frame.enBitWidth = find_bit_width(params->s32BitWidth);
         frame.enSoundMode = find_sound_mode(params->s32Channel);
         frame.bBypassMbBlk = RK_FALSE;
@@ -355,6 +381,31 @@ void* commandThread(void * ptr) {
         RK_LOGI("test info : mute = %d, volume = %d", mute, params->s32SetVolume);
         RK_MPI_AO_SetMute(params->s32DevId, mute, &aFade);
         RK_MPI_AO_SetVolume(params->s32DevId, params->s32SetVolume);
+    }
+
+    if (params->s32VqeEnable) {
+        AO_VQE_CONFIG_S vqe_config;
+        memset(&vqe_config, 0, sizeof(AO_VQE_CONFIG_S));
+        if (params->pVqeCfgPath != RK_NULL) {
+            vqe_config.enCfgMode = AIO_VQE_CONFIG_LOAD_FILE;
+            memcpy(vqe_config.aCfgFile, params->pVqeCfgPath, strlen(params->pVqeCfgPath));
+        }
+
+        int ret = RK_MPI_AO_DisableVqe(params->s32DevId, params->s32ChnIndex);
+        if (ret) {
+            RK_LOGE("ao enable vqe fail, aoChn = %d, reason = %X", params->s32ChnIndex, ret);
+        }
+
+        RK_LOGD("enCfgMode = %d", vqe_config.enCfgMode);
+        ret = RK_MPI_AO_SetVqeAttr(params->s32DevId, params->s32ChnIndex, &vqe_config);
+        if (ret) {
+            RK_LOGE("ao set vqe attr fail, aoChn = %d, reason = %X", params->s32ChnIndex, ret);
+        }
+
+        ret = RK_MPI_AO_EnableVqe(params->s32DevId, params->s32ChnIndex);
+        if (ret) {
+            RK_LOGE("ao enable vqe fail, aoChn = %d, reason = %X", params->s32ChnIndex, ret);
+        }
     }
 
     if (params->s32GetVolume) {
@@ -442,6 +493,8 @@ RK_S32 unit_test_mpi_ao(TEST_AO_CTX_S *ctx) {
     TEST_AO_CTX_S params[AO_MAX_CHN_NUM];
     pthread_t tidSend[AO_MAX_CHN_NUM];
     pthread_t tidReceive[AO_MAX_CHN_NUM];
+    for (i = 0; i < ctx->s32ChnNum; i++)
+        memset(&(params[i]), 0, sizeof(TEST_AO_CTX_S));
 
     if (ctx->s32ChnNum > AO_MAX_CHN_NUM) {
         RK_LOGE("ao chn(%d) > max_chn(%d)", ctx->s32ChnNum, AO_MAX_CHN_NUM);
@@ -476,7 +529,10 @@ RK_S32 unit_test_mpi_ao(TEST_AO_CTX_S *ctx) {
 
     return RK_SUCCESS;
 __FAILED:
+    for (i = 0; i < ctx->s32ChnNum; i++)
+        deinit_mpi_ao(params[i].s32DevId, params[i].s32ChnIndex);
 
+    test_close_device_ao(ctx);
     return RK_FAILURE;
 }
 
@@ -496,8 +552,8 @@ static void mpi_ao_test_show_options(const TEST_AO_CTX_S *ctx) {
     RK_PRINT("input stream rate     : %d\n", ctx->s32ReSmpSampleRate);
     RK_PRINT("input channel         : %d\n", ctx->s32Channel);
     RK_PRINT("bit_width             : %d\n", ctx->s32BitWidth);
-    RK_PRINT("period_count          : %d\n", ctx->s32PeriodCount);
-    RK_PRINT("period_size           : %d\n", ctx->s32PeriodSize);
+    RK_PRINT("period_count          : %d\n", ctx->s32FrameNumber);
+    RK_PRINT("period_size           : %d\n", ctx->s32FrameLength);
     RK_PRINT("sound card name       : %s\n", ctx->chCardName);
     RK_PRINT("device id             : %d\n", ctx->s32DevId);
     RK_PRINT("set volume curve      : %d\n", ctx->s32SetVolumeCurve);
@@ -516,6 +572,7 @@ static void mpi_ao_test_show_options(const TEST_AO_CTX_S *ctx) {
     RK_PRINT("clear attribute       : %d\n", ctx->s32ClrPubAttr);
     RK_PRINT("set loopback mode     : %d\n", ctx->s32LoopbackMode);
     RK_PRINT("vqe enable            : %d\n", ctx->s32VqeEnable);
+    RK_PRINT("reload test enable    : %d\n", ctx->s32ReloadEnable);
     if (ctx->pVqeCfgPath != RK_NULL) {
         RK_PRINT("vqe config file         : %s\n", ctx->pVqeCfgPath);
     }
@@ -538,8 +595,8 @@ int main(int argc, const char **argv) {
     ctx->s32DeviceChannel   = 2;
     ctx->s32Channel         = 0;
     ctx->s32BitWidth        = 16;
-    ctx->s32PeriodCount     = 4;
-    ctx->s32PeriodSize      = 1024;
+    ctx->s32FrameNumber     = 4;
+    ctx->s32FrameLength     = 4096;
     ctx->chCardName         = RK_NULL;
     ctx->s32DevId           = 0;
     ctx->s32SetVolumeCurve  = 0;
@@ -559,6 +616,7 @@ int main(int argc, const char **argv) {
     ctx->s32GetPubAttr      = 0;
     ctx->s32LoopbackMode    = AUDIO_LOOPBACK_NONE;
     ctx->s32VqeEnable       = 0;
+    ctx->s32ReloadEnable    = 0;
     ctx->pVqeCfgPath        = RK_NULL;
 
     struct argparse_option options[] = {
@@ -582,9 +640,9 @@ int main(int argc, const char **argv) {
                     "the count of ao channel. default(1).", NULL, 0, 0),
         OPT_INTEGER('\0', "bit", &(ctx->s32BitWidth),
                     "the bit width of open sound card, range(8, 16, 24), default(16)", NULL, 0, 0),
-        OPT_INTEGER('\0', "period_size", &(ctx->s32PeriodSize),
+        OPT_INTEGER('\0', "frame_length", &(ctx->s32FrameLength),
                     "the period size for open sound card, default(1024)", NULL, 0, 0),
-        OPT_INTEGER('\0', "period_count", &(ctx->s32PeriodCount),
+        OPT_INTEGER('\0', "frame_number", &(ctx->s32FrameNumber),
                     "the period count for open sound card, default(4)", NULL, 0, 0),
         OPT_STRING('\0', "sound_card_name", &(ctx->chCardName),
                     "the sound name for open sound card, default(NULL)", NULL, 0, 0),
@@ -623,6 +681,8 @@ int main(int argc, const char **argv) {
                     "configure the loopback mode during ao runtime", NULL, 0, 0),
         OPT_INTEGER('\0', "vqe_enable", &(ctx->s32VqeEnable),
                     "the vqe enable, 0:disable 1:enable. default(0).", NULL, 0, 0),
+        OPT_INTEGER('\0', "reload_enable", &(ctx->s32ReloadEnable),
+                    "the reload test enable, 0:disable 1:enable. default(0).", NULL, 0, 0),
         OPT_STRING('\0', "vqe_cfg", &(ctx->pVqeCfgPath),
                     "the vqe config file, default(NULL)", NULL, 0, 0),
         OPT_END(),

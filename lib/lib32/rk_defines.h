@@ -78,7 +78,7 @@ extern "C" {
 #define AO_MAX_CHN_NUM                 3
 #define AENC_MAX_CHN_NUM               32
 #define ADEC_MAX_CHN_NUM               32
-#define AF_MAX_CHN_NUM                 8
+#define AF_MAX_CHN_NUM                 32
 #define AMIX_MAX_GRP_NUM               2
 #define AMIX_MAX_PIPE_NUM              8
 #define AMIX_MAX_CHN_NUM               2

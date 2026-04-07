@@ -103,7 +103,7 @@ RK_S32 TEST_COMM_OpenFileUris(const char *pCfgFileUri, char **pFileUris, RK_U32 
     u32FileLen = ftell(fp);
     fseek(fp, 0, SEEK_SET);
 
-    while (sReadLen = getline(&pLine, &sLen, fp) != -1) {
+    while ((sReadLen = getline(&pLine, &sLen, fp)) != -1) {
         RK_S32 len = strlen(pLine) + 1;
         pBuffer = reinterpret_cast<char *>(malloc(len));
         snprintf(pBuffer, len, "%s", pLine);
@@ -163,6 +163,10 @@ RKSocType TEST_COMM_GetSocType() {
                 socType = RK_SOC_3568;
             else if (strstr(achBuf, "3588"))
                 socType = RK_SOC_3588;
+            else if (strstr(achBuf, "3572"))
+                socType = RK_SOC_3572;
+            else if (strstr(achBuf, "3576"))
+                socType = RK_SOC_3576;
         } else {
             RK_LOGE("not match rockchips device.");
         }
@@ -230,21 +234,9 @@ __FAILED:
 RK_S32 TEST_COMM_FileWriteOneFrame(const char *pFileName, VIDEO_FRAME_INFO_S *pstVideoFrame) {
     RK_S32 s32Ret = RK_SUCCESS;
     FILE *fp = RK_NULL;
-    PIC_BUF_ATTR_S stPicBufAttr;
-    MB_PIC_CAL_S stMbPicCalResult;
 
     if (!pFileName || !pstVideoFrame) {
         return RK_FAILURE;
-    }
-
-    stPicBufAttr.u32Width = pstVideoFrame->stVFrame.u32VirWidth;
-    stPicBufAttr.u32Height = pstVideoFrame->stVFrame.u32VirHeight;
-    stPicBufAttr.enPixelFormat = pstVideoFrame->stVFrame.enPixelFormat;
-    stPicBufAttr.enCompMode = pstVideoFrame->stVFrame.enCompressMode;
-    s32Ret = RK_MPI_CAL_VGS_GetPicBufferSize(&stPicBufAttr, &stMbPicCalResult);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("RK_MPI_CAL_VGS_GetPicBufferSize failed. err=0x%x", s32Ret);
-        return s32Ret;
     }
 
     RK_MPI_SYS_MmzFlushCache(pstVideoFrame->stVFrame.pMbBlk, RK_TRUE);
@@ -256,7 +248,7 @@ RK_S32 TEST_COMM_FileWriteOneFrame(const char *pFileName, VIDEO_FRAME_INFO_S *ps
         goto __FAILED;
     }
     fwrite(RK_MPI_MB_Handle2VirAddr(pstVideoFrame->stVFrame.pMbBlk),
-            1, stMbPicCalResult.u32MBSize, fp);
+            1, RK_MPI_MB_GetSize(pstVideoFrame->stVFrame.pMbBlk), fp);
     fflush(fp);
 
 __FAILED:
@@ -314,6 +306,22 @@ RK_S32 TEST_COMM_CheckFileSizeInRange(const char *pFilePath,
     }
 }
 
+
+static void rearrange_pix(RK_U8 *tmp_line, RK_U8 *base, RK_U32 n)
+{
+    RK_U16 * pix = (RK_U16 *)(tmp_line + n * 16);
+    RK_U16 * base_u16 = (RK_U16 *)(base + n * 10);
+
+    pix[0] =  base_u16[0] & 0x03FF;
+    pix[1] = (base_u16[0] & 0xFC00) >> 10 | (base_u16[1] & 0x000F) << 6;
+    pix[2] = (base_u16[1] & 0x3FF0) >> 4;
+    pix[3] = (base_u16[1] & 0xC000) >> 14 | (base_u16[2] & 0x00FF) << 2;
+    pix[4] = (base_u16[2] & 0xFF00) >> 8  | (base_u16[3] & 0x0003) << 8;
+    pix[5] = (base_u16[3] & 0x0FFC) >> 2;
+    pix[6] = (base_u16[3] & 0xF000) >> 12 | (base_u16[4] & 0x003F) << 4;
+    pix[7] = (base_u16[4] & 0xFFC0) >> 6;
+}
+
 /*
  * Write real width*height data to file
  */
@@ -326,6 +334,8 @@ RK_S32 TEST_COMM_DumpFrame2File(VIDEO_FRAME_INFO_S *pstFrame, FILE *fp) {
     RK_U32 v_stride = 0;
     RK_U8 *base_y = RK_NULL;
     RK_U8 *base_c = RK_NULL;
+    RK_U8 *base_u = RK_NULL;
+    RK_U8 *base_v = RK_NULL;
     RK_U8 *base = RK_NULL;
 
     if (RK_NULL == fp || RK_NULL == pstFrame) {
@@ -340,8 +350,9 @@ RK_S32 TEST_COMM_DumpFrame2File(VIDEO_FRAME_INFO_S *pstFrame, FILE *fp) {
     h_stride = pstFrame->stVFrame.u32VirWidth;
     v_stride = pstFrame->stVFrame.u32VirHeight;
 
-    if (COMPRESS_AFBC_16x16 == pstFrame->stVFrame.enCompressMode) {
-        RK_U64 bufSize = RK_MPI_MB_GetSize(pstFrame->stVFrame.pMbBlk);
+    if (COMPRESS_AFBC_16x16 == pstFrame->stVFrame.enCompressMode ||
+        COMPRESS_RFBC_64x4 == pstFrame->stVFrame.enCompressMode) {
+        RK_U64 bufSize = RK_MPI_MB_GetLength(pstFrame->stVFrame.pMbBlk);
         fwrite(base, 1, bufSize, fp);
         return RK_SUCCESS;
     }
@@ -360,17 +371,46 @@ RK_S32 TEST_COMM_DumpFrame2File(VIDEO_FRAME_INFO_S *pstFrame, FILE *fp) {
             fflush(fp);
         } break;
 
-        case RK_FMT_YUV420SP_10BIT : {
+        case RK_FMT_YUV420P : {
             base_y = base;
-            base_c = base + h_stride * v_stride;
-
+            base_u = base + h_stride * v_stride;
+            base_v = base + h_stride * v_stride * 5 / 4;
             for (i = 0; i < height; i++, base_y += h_stride) {
                 fwrite(base_y, 1, width, fp);
             }
-            for (i = 0; i < height / 2; i++, base_c += h_stride) {
-                fwrite(base_c, 1, width, fp);
+            for (i = 0; i < height / 4; i++, base_u += h_stride) {
+                fwrite(base_u, 1, width, fp);
+            }
+            for (i = 0; i < height / 4; i++, base_v += h_stride) {
+                fwrite(base_v, 1, width, fp);
             }
             fflush(fp);
+        } break;
+
+        case RK_FMT_YUV420SP_10BIT : {
+	    RK_U32 i, k;
+            base_y = base;
+            base_c = base + h_stride * v_stride;
+            RK_U8 *tmp_line = (RK_U8 *)malloc(sizeof(RK_U16) * width);
+
+            if (!tmp_line) {
+                RK_LOGE("tmp_line malloc fail");
+                return -1;
+            }
+
+            for (i = 0; i < height; i++, base_y += h_stride) {
+                for (k = 0; k < RK_ALIGN(width, 8) / 8; k++)
+                    rearrange_pix(tmp_line, base_y, k);
+                fwrite(tmp_line, width * sizeof(RK_U16), 1, fp);
+            }
+
+            for (i = 0; i < height / 2; i++, base_c += h_stride) {
+                for (k = 0; k < RK_ALIGN(width, 8) / 8; k++)
+                    rearrange_pix(tmp_line, base_c, k);
+                fwrite(tmp_line, width * sizeof(RK_U16), 1, fp);
+            }
+            fflush(fp);
+            free(tmp_line);
         } break;
 
         case RK_FMT_RGB565:

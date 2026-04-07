@@ -25,8 +25,9 @@
 
 #include "rk_debug.h"
 #include "rk_mpi_sys.h"
-#include "rk_mpi_ao.h"
+#include "rk_mpi_aenc.h"
 #include "rk_mpi_adec.h"
+#include "rk_mpi_mb.h"
 
 #include "test_comm_argparse.h"
 
@@ -35,6 +36,7 @@ typedef enum rkTestVIMODE_E {
     TEST_SYS_MODE_DUMPSYS = 1,
     TEST_SYS_MODE_FORCE_LOST_FRAME = 2,
     TEST_SYS_MODE_MMZ_RELEASE = 3,
+    TEST_SYS_MODE_MB = 4,
 } TEST_SYS_MODE_E;
 
 typedef struct _rkTestSysCtx {
@@ -46,41 +48,6 @@ typedef struct _rkTestSysCtx {
     ADEC_CHN_ATTR_S *pstADecChnAttr;
 } TEST_SYS_CTX_S;
 
-RK_S32 test_ao_dev_init(TEST_SYS_CTX_S *pstCtx) {
-    AUDIO_DEV aoDevId = (AUDIO_DEV)pstCtx->s32DevId;
-    AIO_ATTR_S aoAttr;
-
-    memset(&aoAttr, 0, sizeof(AIO_ATTR_S));
-    aoAttr.enBitwidth = AUDIO_BIT_WIDTH_16;
-    aoAttr.soundCard.sampleRate = AUDIO_SAMPLE_RATE_44100;
-    aoAttr.soundCard.channels = 2;
-    aoAttr.soundCard.bitWidth = AUDIO_BIT_WIDTH_16;
-    aoAttr.enSamplerate = AUDIO_SAMPLE_RATE_44100;
-    aoAttr.enSoundmode = AUDIO_SOUND_MODE_MONO;
-    aoAttr.u32FrmNum = 4;
-    aoAttr.u32PtNumPerFrm = 1024;
-    aoAttr.u32EXFlag = 0;
-    aoAttr.u32ChnCnt = 2;
-    memcpy(aoAttr.u8CardName, "hw:0,0", 7);
-#ifdef HAVE_API_MPI_AO
-    RK_MPI_AO_SetPubAttr(aoDevId, &aoAttr);
-    RK_MPI_AO_Enable(aoDevId);
-#endif
-    return RK_SUCCESS;
-}
-
-RK_S32 test_ao_dev_deinit(TEST_SYS_CTX_S *pstCtx) {
-    RK_S32 s32Ret = RK_SUCCESS;
-#ifdef HAVE_API_MPI_AO
-    s32Ret =  RK_MPI_AO_Disable(pstCtx->s32DevId);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to disable ao dev, err: %d", s32Ret);
-        return RK_FAILURE;
-    }
-#endif
-    return s32Ret;
-}
-
 ADEC_CHN_ATTR_S* test_adec_create_chn_attr() {
     ADEC_CHN_ATTR_S *pstChnAttr = reinterpret_cast<ADEC_CHN_ATTR_S *>
                                         (malloc(sizeof(ADEC_CHN_ATTR_S)));
@@ -88,8 +55,8 @@ ADEC_CHN_ATTR_S* test_adec_create_chn_attr() {
     ADEC_ATTR_CODEC_S *pstCodecAttr = &pstChnAttr->stCodecAttr;
 
     // attr of adec
-    pstCodecAttr->u32Channels      = 2;
-    pstCodecAttr->u32SampleRate    = 16000;
+    pstCodecAttr->u32Channels      = 1;
+    pstCodecAttr->u32SampleRate    = 8000;
     pstCodecAttr->u32ExtraDataSize = 0;
     pstCodecAttr->pExtraData       = RK_NULL;
 
@@ -147,33 +114,38 @@ RK_S32 test_adec_destroy_channel(TEST_SYS_CTX_S *pstCtx, RK_S32 s32ChnId) {
     return s32Ret;
 }
 
-RK_S32 test_ao_enable_channel(TEST_SYS_CTX_S *pstCtx, RK_S32 s32ChnId) {
-    RK_S32 s32Ret = RK_SUCCESS;
-    ADEC_CHN AdChn  = (ADEC_CHN)s32ChnId;
-#ifdef HAVE_API_MPI_AO
-    s32Ret = RK_MPI_AO_EnableChn(pstCtx->s32DevId, AdChn);
-    if (s32Ret != 0) {
-        RK_LOGE("failed to enable ao chn %d, err %d", AdChn, s32Ret);
-        return RK_FAILURE;
-    }
-#endif
-    return s32Ret;
-}
-
-RK_S32 test_ao_disable_channel(TEST_SYS_CTX_S *pstCtx, RK_S32 s32ChnId) {
-    RK_S32 s32Ret = RK_SUCCESS;
-    AO_CHN AoChn  = (AO_CHN)s32ChnId;
-#ifdef HAVE_API_MPI_AO
-    s32Ret = RK_MPI_AO_DisableChn(pstCtx->s32DevId, AoChn);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("failed to disable ao channel(%d), err: %d", AoChn, s32Ret);
+RK_S32 test_aenc_enable_channel(TEST_SYS_CTX_S *pstCtx, RK_S32 s32ChnId) {
+    RK_S32 s32ret = RK_SUCCESS;
+    AENC_CHN_ATTR_S stChnAttr;
+    stChnAttr.enType = RK_AUDIO_ID_ADPCM_G726;
+    stChnAttr.u32BufCount = 4;
+    stChnAttr.u32Depth    = 4; //bind and not get stream:0, unbind or get stream:u32BufCount
+    stChnAttr.stCodecAttr.u32Channels = 1;
+    stChnAttr.stCodecAttr.u32SampleRate    = 8000;
+#ifdef HAVE_API_MPI_AENC
+    s32ret = RK_MPI_AENC_CreateChn(pstCtx->s32DevId, &stChnAttr);
+    if (s32ret) {
+        RK_LOGE("create aenc chn %d err:0x%x\n", pstCtx->s32DevId, s32ret);
         return RK_FAILURE;
     }
 #endif
     return RK_SUCCESS;
 }
 
-RK_S32 test_bind_adec_ao(TEST_SYS_CTX_S *pstCtx, RK_S32 s32SrcChnId, RK_S32 s32DstChnId) {
+RK_S32 test_aenc_disable_channel(TEST_SYS_CTX_S *pstCtx, RK_S32 s32ChnId) {
+    RK_S32 s32Ret = RK_SUCCESS;
+    AENC_CHN AencChn  = (AENC_CHN)s32ChnId;
+#ifdef HAVE_API_MPI_AO
+    s32Ret = RK_MPI_AENC_DestroyChn( AencChn);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("failed to disable aenc channel(%d), err: %d", AencChn, s32Ret);
+        return RK_FAILURE;
+    }
+#endif
+    return RK_SUCCESS;
+}
+
+RK_S32 test_bind_adec_aenc(TEST_SYS_CTX_S *pstCtx, RK_S32 s32SrcChnId, RK_S32 s32DstChnId) {
     RK_S32 s32Ret = RK_SUCCESS;
     RK_S32 s32DevId = pstCtx->s32DevId;
     MPP_CHN_S stSrcChn, stDstChn;
@@ -182,7 +154,7 @@ RK_S32 test_bind_adec_ao(TEST_SYS_CTX_S *pstCtx, RK_S32 s32SrcChnId, RK_S32 s32D
     stSrcChn.s32DevId = s32DevId;
     stSrcChn.s32ChnId = s32SrcChnId;
 
-    stDstChn.enModId = RK_ID_AO;
+    stDstChn.enModId = RK_ID_AENC;
     stDstChn.s32DevId = s32DevId;
     stDstChn.s32ChnId = s32DstChnId;
     s32Ret = RK_MPI_SYS_Bind(&stSrcChn, &stDstChn);
@@ -199,7 +171,7 @@ RK_S32 test_unbind_adec_ao(TEST_SYS_CTX_S *pstCtx, RK_S32 s32SrcChnId, RK_S32 s3
     stSrcChn.s32DevId = s32DevId;
     stSrcChn.s32ChnId = s32SrcChnId;
 
-    stDstChn.enModId = RK_ID_AO;
+    stDstChn.enModId = RK_ID_AENC;
     stDstChn.s32DevId = s32DevId;
     stDstChn.s32ChnId = s32DstChnId;
     s32Ret = RK_MPI_SYS_UnBind(&stSrcChn, &stDstChn);
@@ -257,23 +229,20 @@ RK_S32 unit_test_mpi_sys_bind(TEST_SYS_CTX_S *pstCtx) {
     RK_S32 s32SrcChnId = pstCtx->s32SrcChnId;
     RK_S32 s32DstNumChn = pstCtx->s32DstChnNum;
 
-    // init Ao device
-    s32Ret = test_ao_dev_init(pstCtx);
-
     // create adec channel
     s32Ret = test_adec_create_channel(pstCtx, s32SrcChnId);
     if (s32Ret != RK_SUCCESS) {
         goto __FAILED_ADEC;
     }
 
-    // enable ao channel
+    // enable aenc channel
     for (RK_S32 s32DstChnId = 0; s32DstChnId < s32DstNumChn; s32DstChnId++) {
-        s32Ret = test_ao_enable_channel(pstCtx, s32DstChnId);
+        s32Ret = test_aenc_enable_channel(pstCtx, s32DstChnId);
         if (s32Ret != RK_SUCCESS) {
-            goto __FAILED_AO;
+            goto __FAILED_AENC;
         }
         // bind adec->ao
-        s32Ret = test_bind_adec_ao(pstCtx, s32SrcChnId, s32DstChnId);
+        s32Ret = test_bind_adec_aenc(pstCtx, s32SrcChnId, s32DstChnId);
         if (s32Ret == RK_SUCCESS) {
             RK_LOGD("succeed to bind ADEC(%d) AO(%d)", s32SrcChnId, s32DstChnId);
         }
@@ -285,23 +254,19 @@ RK_S32 unit_test_mpi_sys_bind(TEST_SYS_CTX_S *pstCtx) {
         s32Ret = test_mpi_sys_get_bind_by_dest(pstCtx, s32DstChnId);
     }
 
-__FAILED_AO:
+__FAILED_AENC:
     for (RK_S32 s32DstChnId = 0; s32DstChnId < s32DstNumChn; s32DstChnId++) {
-        // unbind adec->ao
+        // unbind adec->aenc
         s32Ret = test_unbind_adec_ao(pstCtx, s32SrcChnId, s32DstChnId);
         if (s32Ret == RK_SUCCESS) {
             RK_LOGD("succeed to unbind ADEC(%d) AO(%d)", s32SrcChnId, s32DstChnId);
         }
-        // disable ao channel
-        test_ao_disable_channel(pstCtx, s32DstChnId);
+        // disable aenc channel
+        test_aenc_disable_channel(pstCtx, s32DstChnId);
     }
 
     test_adec_destroy_channel(pstCtx, s32SrcChnId);
-
- __FAILED_ADEC:
-    // deinit Ao device
-    s32Ret = test_ao_dev_deinit(pstCtx);
-
+__FAILED_ADEC:
     return s32Ret;
 }
 
@@ -309,14 +274,14 @@ RK_S32 unit_test_mpi_sys_dumpsys(TEST_SYS_CTX_S *pstCtx) {
     RK_S32 s32Ret = RK_SUCCESS;
     char *buf = (char *)malloc(100 * 1024);
     // init Ao device
-    test_ao_dev_init(pstCtx);
-    test_ao_enable_channel(pstCtx, 0);
+    test_aenc_enable_channel(pstCtx, 0);
 
     //RK_MPI_SYS_DumpSys("dumpsys ao", buf, 100 * 1024);
     //printf("%s\n", buf);
     RK_MPI_SYS_DumpSys("dumpsys cat /dev/mpi/valloc", buf, 100 * 1024);
     printf("%s\n", buf);
     free(buf);
+    test_aenc_disable_channel(pstCtx, 0);
     return s32Ret;
 }
 
@@ -328,6 +293,35 @@ RK_S32 unit_test_mpi_sys_force_lost_frame(TEST_SYS_CTX_S *pstCtx) {
 RK_S32 unit_test_mpi_sys_mmz_release(TEST_SYS_CTX_S *pstCtx) {
     RK_S32 s32Ret = RK_SUCCESS;
     return s32Ret;
+}
+
+RK_S32 unit_test_mpi_sys_mb(TEST_SYS_CTX_S *pstCtx) {
+    int i, ret = RK_SUCCESS;
+    MB_BLK blk[1030];
+    MB_EXT_CONFIG_S stMbExtConfig;
+    memset(&stMbExtConfig, 0, sizeof(MB_EXT_CONFIG_S));
+    stMbExtConfig.pu8VirAddr = NULL;
+    stMbExtConfig.u64Size = 0;
+    memset(blk, 0, sizeof(MB_BLK) * 1030);
+    for (i = 0; i < 1030; i++) {
+        if (RK_MPI_SYS_CreateMB(&blk[i], &stMbExtConfig) ==  RK_SUCCESS) {
+            printf("get a blk = %p mpi_id = %d, index = %d\n", blk[i], RK_MPI_MB_Handle2UniqueId(blk[i]), i);
+        } else {
+            printf("get blk fail = %p index = %d\n", blk[i], i);
+            break;
+        }
+    }
+
+    if (i >= 1030)
+        return RK_FAILURE;
+
+    for (i = 0; i < 1030; i++) {
+        if (blk[i]) {
+            RK_MPI_SYS_Free(blk[i]);
+            printf("relase a blk = %p, index = %d \n", blk[i], i);
+        }
+    }
+    return ret;
 }
 
 static const char *const usages[] = {
@@ -360,8 +354,10 @@ RK_S32 main(RK_S32 argc, const char **argv) {
         OPT_INTEGER('m', "mode", &(stCtx.enMode),
                     "test mode(default 0; \n\t"
                     "0:test bind api \n\t"
-                    "1:test force lost frame api \n\t"
-                    "2:test mmz release api)) \n\t"
+                    "1:dumpsys api \n\t"
+                    "2:test force lost frame api \n\t"
+                    "3:test mmz release api)) \n\t"
+                    "4:test mb api)) \n\t"
                     ,NULL, 0, 0),
         OPT_END(),
     };
@@ -387,6 +383,9 @@ RK_S32 main(RK_S32 argc, const char **argv) {
             s32Ret = unit_test_mpi_sys_force_lost_frame(&stCtx);
         else if (stCtx.enMode == TEST_SYS_MODE_MMZ_RELEASE)
             s32Ret = unit_test_mpi_sys_mmz_release(&stCtx);
+        else if (stCtx.enMode == TEST_SYS_MODE_MB) {
+            s32Ret = unit_test_mpi_sys_mb(&stCtx);
+        }
         if (s32Ret != RK_SUCCESS) {
             goto __FAILED;
         }

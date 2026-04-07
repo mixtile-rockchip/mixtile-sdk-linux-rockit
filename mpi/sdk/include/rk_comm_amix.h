@@ -28,6 +28,7 @@ typedef struct rkAMIX_SOUND_ATTR {
 typedef struct rkAMIX_GRP_ATTR_S {
     AMIX_MODE_E          enMode;
     RK_U32               u32PeriodSize;
+    RK_U32               u32StartDelay;
 } AMIX_GRP_ATTR_S;
 
 typedef struct rkAMIX_PIPE_ATTR_S {

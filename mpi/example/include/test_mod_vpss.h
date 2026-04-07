@@ -44,11 +44,15 @@ typedef struct _rkMpiVPSSCtx {
     RK_S32  s32SrcVirHeight;
     RK_S32  s32SrcCompressMode;
     RK_S32  s32SrcPixFormat;
+    RK_S32  s32SrcVideoFormat;
+    RK_S32  s32SrcColorGamut;
+    RK_S32  s32SrcQuantRange;
 
     RK_S32  s32DstWidth;
     RK_S32  s32DstHeight;
     RK_S32  s32DstCompressMode;
     RK_S32  s32DstPixFormat;
+    RK_S32  s32DstVideoFormat;
 
     RK_S32  s32GrpRotation;
     RK_S32  s32GrpMirror;
@@ -57,6 +61,7 @@ typedef struct _rkMpiVPSSCtx {
     RK_S32  s32RotationEx;
     RK_S32  s32Mirror;
     RK_S32  s32Flip;
+    RK_S32  s32AspectRatio;
 
     RK_BOOL bAttachPool;
     RK_S32  s32ChnMode;
@@ -69,13 +74,32 @@ typedef struct _rkMpiVPSSCtx {
 
     RK_S32  s32GrpIndex;
     MB_POOL attachPool;
+
+    RK_BOOL bShareBuffer;
+    RK_U32  u32BufferWidth;
+    RK_U32  u32BufferHeight;
+
+    MB_POOL bGetRegionLuma;
+
+    RK_BOOL bCleanCache;
+
+    RK_U32 u32InterpType;
+
+    RK_BOOL bCmscTest;
+    RK_BOOL bRgnTest;
 } TEST_VPSS_CTX_S;
+
+typedef struct _rkMpiVPSSLumaCtx {
+    RK_U32  u32Quit;
+    RK_U32  u32GrpId;
+    RK_U32  u32ChnId;
+} TEST_VPSS_LUME_CTX_S;
 
 RK_S32 TEST_VPSS_ModInit(TEST_VPSS_CTX_S *pstCtx);
 RK_S32 TEST_VPSS_ModDeInit(TEST_VPSS_CTX_S *pstCtx);
 RK_S32 TEST_VPSS_ModSendFrame(TEST_VPSS_CTX_S *pstCtx);
 RK_S32 TEST_VPSS_ModGetGrpFrame(TEST_VPSS_CTX_S *pstCtx, VIDEO_FRAME_INFO_S *pstVideoFrame);
-RK_S32 TEST_VPSS_ModGetChnFrame(TEST_VPSS_CTX_S *pstCtx, VIDEO_FRAME_INFO_S *pstVideoFrame);
+RK_S32 TEST_VPSS_ModGetChnFrame(TEST_VPSS_CTX_S *pstCtx, VIDEO_FRAME_INFO_S *pstVideoFrame, RK_S32 loopCount);
 
 RK_S32 TEST_VPSS_ModTest(TEST_VPSS_CTX_S *pstCtx);
 RK_S32 TEST_VPSS_UnitTest(TEST_VPSS_CTX_S *pstCtx, VIDEO_FRAME_INFO_S *pstChnFrames);

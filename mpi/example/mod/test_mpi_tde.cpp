@@ -270,8 +270,13 @@ RK_S32 test_tde_add_task(TEST_TDE_CTX_S *ctx, TDE_HANDLE hHandle,
         case TDE_OP_QUICK_COPY: {
           s32Ret = test_tde_quick_copy_resize_rotate_task(ctx,
                     pstSrc, pstSrcRect, pstDst, pstDstRect);
+          if (s32Ret)
+            RK_LOGE("test_tde_quick_copy_resize_rotate_task fail");
+
           s32Ret = RK_TDE_QuickCopy(hHandle,
                   pstSrc, pstSrcRect, pstDst, pstDstRect);
+          if (s32Ret)
+            RK_LOGE("RK_TDE_QuickCopy fail");
         } break;
         case TDE_OP_QUICK_RESIZE: {
           s32Ret = test_tde_quick_copy_resize_rotate_task(ctx,
@@ -360,11 +365,13 @@ RK_S32 test_tde_load_dst_file(TEST_TDE_CTX_S *ctx, MB_BLK *pstDstBlk) {
 
     s32Ret = unit_test_tde_get_dst_size(ctx, &u32DstSize);
     if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("unit_test_tde_get_dst_size fail");
         return s32Ret;
     }
 
     s32Ret = RK_MPI_SYS_MmzAlloc(pstDstBlk, RK_NULL, RK_NULL, u32DstSize);
     if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("RK_MPI_SYS_MmzAlloc fail");
         return s32Ret;
     }
 
@@ -375,6 +382,7 @@ RK_S32 test_tde_load_dst_file(TEST_TDE_CTX_S *ctx, MB_BLK *pstDstBlk) {
     if (ctx->dstLoadFilePath) {
         s32Ret = test_tde_read_file(ctx->dstLoadFilePath, pDstData, u32DstSize);
         if (s32Ret != RK_SUCCESS) {
+            RK_LOGE("test_tde_read_file fail");
             return s32Ret;
         }
     }
@@ -389,6 +397,10 @@ RK_S32 test_tde_load_dst_file(TEST_TDE_CTX_S *ctx, MB_BLK *pstDstBlk) {
     if (s32DstCompressMode != COMPRESS_AFBC_16x16) {
         s32Ret = RK_MPI_MB_SetBufferStride(dstBlk, u32HorStride, u32VerStride);
     }
+
+    if (s32Ret)
+        RK_LOGE("RK_MPI_MB_SetBufferStride fail");
+
     return s32Ret;
 }
 
@@ -429,11 +441,13 @@ RK_S32 test_tde_job(TEST_TDE_CTX_S *ctx) {
 
     s32Ret = test_tde_load_src_file(ctx, &srcBlk);
     if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("test_tde_load_src_file fail");
         goto __FAILED;
     }
 
     s32Ret = test_tde_load_dst_file(ctx, &dstBlk);
     if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("test_tde_load_dst_file fail");
         goto __FAILED;
     }
 
@@ -450,11 +464,13 @@ RK_S32 test_tde_job(TEST_TDE_CTX_S *ctx) {
                     &pstSrc[u32TaskIndex], &pstSrcRect[u32TaskIndex],
                     &pstDst[u32TaskIndex], &pstDstRect[u32TaskIndex]);
             if (s32Ret != RK_SUCCESS) {
+                RK_LOGE("test_tde_add_task fail");
                 goto __FAILED;
             }
         }
         s32Ret = RK_TDE_EndJob(hHandle[u32JobIdx], RK_FALSE, RK_TRUE, 10);
         if (s32Ret != RK_SUCCESS) {
+            RK_LOGE("RK_TDE_EndJob fail");
             RK_TDE_CancelJob(hHandle[u32JobIdx]);
             goto __FAILED;
         }
@@ -464,6 +480,7 @@ RK_S32 test_tde_job(TEST_TDE_CTX_S *ctx) {
     for (RK_S32 u32TaskIdx = 0; u32TaskIdx < ctx->s32TaskNum; u32TaskIdx++) {
         s32Ret = test_tde_save_result(ctx, &(pstDst[u32TaskIdx]), u32TaskIdx);
         if (s32Ret != RK_SUCCESS) {
+            RK_LOGE("test_tde_save_result fail");
             goto __FAILED;
         }
     }
@@ -484,11 +501,13 @@ RK_S32 unit_test_mpi_tde(TEST_TDE_CTX_S *ctx) {
 
     s32Ret = RK_TDE_Open();
     if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("RK_TDE_Open failed, ret = %X\n", s32Ret);
         return RK_FAILURE;
     }
     for (RK_S32 i = 0; i < ctx->s32LoopCount; i++) {
         s32Ret = test_tde_job(ctx);
         if (s32Ret != RK_SUCCESS) {
+            RK_LOGE("test_tde_job failed, ret = %X\n", s32Ret);
             return s32Ret;
         }
         RK_LOGI("Running mpi tde test loop count %d.", i + 1);

@@ -19,7 +19,6 @@
 
 #include "rk_common.h"
 #include "rk_comm_vo.h"
-#include "test_comm_tmd.h"
 
 #ifdef __cplusplus
 #if __cplusplus

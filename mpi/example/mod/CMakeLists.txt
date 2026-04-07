@@ -39,9 +39,11 @@ set(RK_MPI_TEST_VDEC_SRC
 set(RK_MPI_TEST_SIMPLE_VDEC_SRC
     test_mpi_simple_vdec.cpp
 )
-
 set(RK_MPI_TEST_VENC_SRC
     test_mpi_venc.cpp
+)
+set(RK_MPI_TEST_IVS_SRC
+    test_mpi_ivs.cpp
 )
 
 set(RK_MPI_TEST_TDE_SRC
@@ -72,6 +74,10 @@ set(RK_MPI_TEST_VI_SRC
     test_mpi_vi.cpp
 )
 
+set(RK_MPI_TEST_VI_DUP_SRC
+    test_mpi_vi_dup.cpp
+)
+
 set(RK_MPI_TEST_MMZ_SRC
     test_mpi_mmz.cpp
 )
@@ -88,8 +94,16 @@ set(RK_MPI_TEST_AVIO_SRC
     sys/test_sys_avio.cpp
 )
 
+set(RK_MPI_TEST_AF_SRC
+    test_mpi_af.cpp
+)
+
 set(RK_MPI_TEST_PVS_SRC
     test_mpi_pvs.cpp
+)
+
+set(RK_MPI_TEST_ALL_SRC
+    test_mpi_all.cpp
 )
 
 #--------------------------
@@ -151,6 +165,9 @@ target_link_libraries(rk_mpi_venc_test ${ROCKIT_DEP_COMMON_LIBS})
 install(TARGETS rk_mpi_venc_test RUNTIME DESTINATION "bin")
 
 #--------------------------
+add_executable(rk_mpi_ivs_test ${RK_MPI_TEST_IVS_SRC} ${RK_MPI_TEST_COMMON_SRC})
+target_link_libraries(rk_mpi_ivs_test ${ROCKIT_DEP_COMMON_LIBS})
+install(TARGETS rk_mpi_ivs_test RUNTIME DESTINATION "bin")
 # rk_mpi_tde_test
 #--------------------------
 add_executable(rk_mpi_tde_test ${RK_MPI_TEST_TDE_SRC} ${RK_MPI_TEST_COMMON_SRC})
@@ -184,12 +201,18 @@ target_link_libraries(rk_mpi_aenc_test ${ROCKIT_DEP_COMMON_LIBS})
 install(TARGETS rk_mpi_aenc_test RUNTIME DESTINATION "bin")
 
 #--------------------------
+add_executable(rk_mpi_dis_test ${RK_MPI_TEST_DIS_SRC} ${RK_MPI_TEST_COMMON_SRC})
+target_link_libraries(rk_mpi_dis_test ${ROCKIT_DEP_COMMON_LIBS})
+install(TARGETS rk_mpi_dis_test RUNTIME DESTINATION "bin")
 # rk_mpi_vi_test
 #--------------------------
 add_executable(rk_mpi_vi_test ${RK_MPI_TEST_VI_SRC} ${RK_MPI_TEST_COMMON_SRC})
 target_link_libraries(rk_mpi_vi_test ${ROCKIT_DEP_COMMON_LIBS})
 install(TARGETS rk_mpi_vi_test RUNTIME DESTINATION "bin")
 
+add_executable(rk_mpi_vi_dup_test ${RK_MPI_TEST_VI_DUP_SRC} ${RK_MPI_TEST_COMMON_SRC})
+target_link_libraries(rk_mpi_vi_dup_test ${ROCKIT_DEP_COMMON_LIBS})
+install(TARGETS rk_mpi_vi_dup_test RUNTIME DESTINATION "bin")
 #--------------------------
 # rk_mpi_mmz_test
 #--------------------------
@@ -211,8 +234,17 @@ add_executable(rk_mpi_avio_test ${RK_MPI_TEST_AVIO_SRC} ${RK_MPI_TEST_COMMON_SRC
 target_link_libraries(rk_mpi_avio_test ${ROCKIT_DEP_COMMON_LIBS})
 install(TARGETS rk_mpi_avio_test RUNTIME DESTINATION "bin")
 #--------------------------
+add_executable(rk_mpi_af_test ${RK_MPI_TEST_AF_SRC} ${RK_MPI_TEST_COMMON_SRC})
+target_link_libraries(rk_mpi_af_test ${ROCKIT_DEP_COMMON_LIBS})
+install(TARGETS rk_mpi_af_test RUNTIME DESTINATION "bin")
+add_executable(rk_mpi_pvs_test ${RK_MPI_TEST_PVS_SRC} ${RK_MPI_TEST_COMMON_SRC})
+target_link_libraries(rk_mpi_pvs_test ${ROCKIT_DEP_COMMON_LIBS})
+install(TARGETS rk_mpi_pvs_test RUNTIME DESTINATION "bin")
 # rk_mpi_amix_test
 #--------------------------
 add_executable(rk_mpi_amix_test ${RK_MPI_TEST_AMIX_SRC} ${RK_MPI_TEST_COMMON_SRC})
 target_link_libraries(rk_mpi_amix_test ${ROCKIT_DEP_COMMON_LIBS})
 install(TARGETS rk_mpi_amix_test RUNTIME DESTINATION "bin")
+add_executable(rk_mpi_all_test ${RK_MPI_TEST_ALL_SRC} ${RK_MPI_TEST_COMMON_SRC})
+target_link_libraries(rk_mpi_all_test ${ROCKIT_DEP_COMMON_LIBS})
+install(TARGETS rk_mpi_all_test RUNTIME DESTINATION "bin")

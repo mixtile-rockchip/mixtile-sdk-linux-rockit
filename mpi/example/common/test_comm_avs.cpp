@@ -47,10 +47,13 @@ extern "C" {
 
 RK_S32 TEST_AVS_Start(
         AVS_GRP AvsGrp,
-        RK_U32 s32ChnNum,
+        RK_S32 s32PipeNum,
+        RK_S32 s32ChnNum,
         AVS_GRP_ATTR_S *pstAvsGrpAttr,
+        AVS_PIPE_ATTR_S *pstAvsPipeAttr,
         AVS_CHN_ATTR_S *pstAvsChnAttr) {
     AVS_CHN AvsChn = 0;
+    AVS_PIPE AvsPipe = 0;
     RK_S32 s32Ret = RK_SUCCESS;
 
     s32Ret = RK_MPI_AVS_CreateGrp(AvsGrp, pstAvsGrpAttr);
@@ -60,6 +63,18 @@ RK_S32 TEST_AVS_Start(
         return s32Ret;
     }
     RK_LOGV("avs [%d, %d] RK_MPI_AVS_CreateGrp already.", AvsGrp, 0);
+
+    if (AVS_MODE_NOBLEND_OVL == pstAvsGrpAttr->enMode) {
+        for (AvsPipe = 0; AvsPipe < s32PipeNum; AvsPipe++) {
+            s32Ret = RK_MPI_AVS_SetPipeAttr(AvsGrp, AvsPipe, &pstAvsPipeAttr[AvsPipe]);
+            if (s32Ret != RK_SUCCESS) {
+                RK_LOGE("avs [%d, %d] RK_MPI_AVS_SetPipeAttr failed: %#x!",
+                        AvsGrp, AvsPipe, s32Ret);
+                return s32Ret;
+            }
+            RK_LOGV("avs [%d, %d] RK_MPI_AVS_SetPipeAttr already.", AvsGrp, AvsPipe);
+        }
+    }
 
     for (AvsChn = 0; AvsChn < s32ChnNum; AvsChn++) {
         s32Ret = RK_MPI_AVS_SetChnAttr(AvsGrp, AvsChn, &pstAvsChnAttr[AvsChn]);
@@ -469,7 +484,7 @@ RK_S32 TEST_AVS_ModGetChnFrame(AVS_GRP AvsGrp,
 
     for (; AvsChn < s32ChnNum; AvsChn++) {
         s32Ret = RK_MPI_AVS_GetChnFrame(AvsGrp, AvsChn,
-                                        pstVideoFrames[AvsChn], -1);
+                                        pstVideoFrames[AvsChn], 1000);
         if (s32Ret != RK_SUCCESS) {
             RK_LOGE("avs [%d, %d] RK_MPI_AVS_GetChnFrame failed: %#x!",
                     AvsGrp, AvsChn, s32Ret);
@@ -578,7 +593,6 @@ RK_S32 TEST_AVS_UnitTest(TEST_AVS_CTX_S *pstCtx) {
         if (s32Ret != RK_SUCCESS) {
             goto __FAILED;
         }
-        usleep(40 * 1000);
     }
 
 __FAILED:
@@ -606,17 +620,24 @@ __FREE_PIPE_FRAME:
 
 RK_S32 TEST_AVS_InitAttr(TEST_AVS_CTX_S *pstCtx,
                        AVS_GRP_ATTR_S *pstAvsGrpAttr,
+                       AVS_PIPE_ATTR_S *pstAvsPipeAttr,
                        AVS_CHN_ATTR_S *pstAvsChnAttrs) {
     RK_S32 s32Ret = RK_SUCCESS;
 
-    if (AVS_MODE_BLEND == pstCtx->enAvsWorkMode) {
+    if (pstCtx->jsonPath) {
+        s32Ret = TEST_AVS_InitAttr_Blend_Json(pstCtx, pstAvsGrpAttr, pstAvsChnAttrs);
+    } else if (AVS_MODE_BLEND == pstCtx->enAvsWorkMode) {
         if (AVS_PARAM_SOURCE_LUT == pstCtx->enParamSource) {
             s32Ret = TEST_AVS_InitAttr_Blend_Lut(pstCtx, pstAvsGrpAttr, pstAvsChnAttrs);
         } else if (AVS_PARAM_SOURCE_CALIB == pstCtx->enParamSource) {
             s32Ret = TEST_AVS_InitAttr_Blend_Calib(pstCtx, pstAvsGrpAttr, pstAvsChnAttrs);
         }
-    } else if (pstCtx->enAvsWorkMode > AVS_MODE_BLEND && pstCtx->enAvsWorkMode < AVS_MODE_BUTT) {
+    } else if (pstCtx->enAvsWorkMode > AVS_MODE_BLEND && pstCtx->enAvsWorkMode < AVS_MODE_NOBLEND_OVL) {
         s32Ret = TEST_AVS_InitAttr_NoBlend(pstCtx, pstAvsGrpAttr, pstAvsChnAttrs);
+    } else if (pstCtx->enAvsWorkMode == AVS_MODE_NOBLEND_OVL) {
+        s32Ret = TEST_AVS_InitAttr_NoBlend_Ovl(pstCtx, pstAvsGrpAttr, pstAvsPipeAttr, pstAvsChnAttrs);
+    } else {
+        return RK_FAILURE;
     }
 
     if (RK_TRUE == pstCtx->bGrpExSize) {
@@ -626,6 +647,37 @@ RK_S32 TEST_AVS_InitAttr(TEST_AVS_CTX_S *pstCtx,
 
     pstAvsGrpAttr->stInAttr.stSize.u32Width  = pstCtx->u32SrcWidth;
     pstAvsGrpAttr->stInAttr.stSize.u32Height = pstCtx->u32SrcHeight;
+
+    return s32Ret;
+}
+
+RK_S32 TEST_AVS_InitAttr_Blend_Json(TEST_AVS_CTX_S *pstCtx,
+                       AVS_GRP_ATTR_S *pstAvsGrpAttr,
+                       AVS_CHN_ATTR_S *pstAvsChnAttrs) {
+    RK_S32 s32Ret = RK_SUCCESS;
+    RK_VOID   **pLUTVirAddr = RK_NULL;
+
+    memset(pstAvsGrpAttr, 0, sizeof(AVS_GRP_ATTR_S));
+    memset(pstAvsChnAttrs, 0, sizeof(AVS_CHN_ATTR_S) * AVS_MAX_CHN_NUM);
+
+    pstAvsGrpAttr->jsonPath = pstCtx->jsonPath;
+
+    for (RK_S32 i = 0; i < AVS_MAX_CHN_NUM; i++) {
+        if (0 == i) {
+            pstAvsChnAttrs[i].u32Width                = pstCtx->u32DstWidth;
+            pstAvsChnAttrs[i].u32Height               = pstCtx->u32DstHeight;
+            pstAvsChnAttrs[i].enCompressMode          = pstCtx->enDstCompressMode;
+        } else {
+            pstAvsChnAttrs[i].u32Width                = RK_ALIGN(pstCtx->u32DstWidth / 2, 16);
+            pstAvsChnAttrs[i].u32Height               = RK_ALIGN(pstCtx->u32DstHeight / 2, 2);
+            pstAvsChnAttrs[i].enCompressMode          = COMPRESS_MODE_NONE;
+        }
+        pstAvsChnAttrs[i].enDynamicRange              = DYNAMIC_RANGE_SDR8;
+        pstAvsChnAttrs[i].u32Depth                    = pstCtx->u32ChnDepth;
+        pstAvsChnAttrs[i].stFrameRate.s32SrcFrameRate = pstCtx->s32SrcChnRate;
+        pstAvsChnAttrs[i].stFrameRate.s32DstFrameRate = pstCtx->s32DstChnRate;
+        pstAvsChnAttrs[i].u32FrameBufCnt              = pstCtx->u32FrameBufCnt;
+    }
 
     return s32Ret;
 }
@@ -786,13 +838,73 @@ RK_S32 TEST_AVS_InitAttr_NoBlend(TEST_AVS_CTX_S *pstCtx,
     return s32Ret;
 }
 
+RK_S32 TEST_AVS_InitAttr_NoBlend_Ovl(TEST_AVS_CTX_S *pstCtx,
+                       AVS_GRP_ATTR_S *pstAvsGrpAttr,
+                       AVS_PIPE_ATTR_S *pstAvsPipeAttr,
+                       AVS_CHN_ATTR_S *pstAvsChnAttrs) {
+    RK_S32 s32Ret = RK_SUCCESS;
+
+    memset(pstAvsGrpAttr, 0, sizeof(AVS_GRP_ATTR_S));
+    memset(pstAvsPipeAttr, 0, sizeof(AVS_PIPE_ATTR_S) * AVS_PIPE_NUM);
+    memset(pstAvsChnAttrs, 0, sizeof(AVS_CHN_ATTR_S) * AVS_MAX_CHN_NUM);
+
+    pstAvsGrpAttr->enMode                           = pstCtx->enAvsWorkMode;
+    pstAvsGrpAttr->u32PipeNum                       = pstCtx->s32PipeNum;
+    pstAvsGrpAttr->bSyncPipe                        = pstCtx->bFrameSync;
+
+    pstAvsGrpAttr->stFrameRate.s32SrcFrameRate      = pstCtx->s32SrcGrpRate;
+    pstAvsGrpAttr->stFrameRate.s32DstFrameRate      = pstCtx->s32DstGrpRate;
+
+    pstAvsGrpAttr->stOutAttr.stSize.u32Width        = pstCtx->u32DstWidth;
+    pstAvsGrpAttr->stOutAttr.stSize.u32Height       = pstCtx->u32DstHeight;
+
+    for (RK_S32 i = 0; i < pstCtx->s32PipeNum; i++) {
+        pstAvsPipeAttr[i].u32Priority             = i;
+        pstAvsPipeAttr[i].stSrcRect.s32X          = 0;
+        pstAvsPipeAttr[i].stSrcRect.s32Y          = 0;
+        pstAvsPipeAttr[i].stSrcRect.u32Width      = pstCtx->u32SrcWidth;
+        pstAvsPipeAttr[i].stSrcRect.u32Height     = pstCtx->u32SrcHeight;
+        if (0 == i) {
+            pstAvsPipeAttr[i].stDstRect.u32Width      = pstCtx->u32DstWidth;
+            pstAvsPipeAttr[i].stDstRect.u32Height     = pstCtx->u32DstHeight;
+            pstAvsPipeAttr[i].stDstRect.s32X          = 0;
+            pstAvsPipeAttr[i].stDstRect.s32Y          = 0;
+        } else {
+            pstAvsPipeAttr[i].stDstRect.u32Width      = RK_ALIGN(pstCtx->u32DstWidth / 4, 16);
+            pstAvsPipeAttr[i].stDstRect.u32Height     = RK_ALIGN(pstCtx->u32DstHeight / 4, 2);
+            pstAvsPipeAttr[i].stDstRect.s32X          = RK_ALIGN(pstCtx->u32DstWidth - pstAvsPipeAttr[i].stDstRect.u32Width, 16);
+            pstAvsPipeAttr[i].stDstRect.s32Y          = RK_ALIGN(pstCtx->u32DstHeight - pstAvsPipeAttr[i].stDstRect.u32Height, 2);
+        }
+    }
+
+    for (RK_S32 i = 0; i < pstCtx->s32ChnNum; i++) {
+        if (0 == i) {
+            pstAvsChnAttrs[i].u32Width                = pstCtx->u32DstWidth;
+            pstAvsChnAttrs[i].u32Height               = pstCtx->u32DstHeight;
+            pstAvsChnAttrs[i].enCompressMode          = pstCtx->enDstCompressMode;
+        } else {
+            pstAvsChnAttrs[i].u32Width                = RK_ALIGN(pstCtx->u32DstWidth / 2, 16);
+            pstAvsChnAttrs[i].u32Height               = RK_ALIGN(pstCtx->u32DstHeight / 2, 2);
+            pstAvsChnAttrs[i].enCompressMode          = COMPRESS_MODE_NONE;
+        }
+        pstAvsChnAttrs[i].enDynamicRange              = DYNAMIC_RANGE_SDR8;
+        pstAvsChnAttrs[i].u32Depth                    = pstCtx->u32ChnDepth;
+        pstAvsChnAttrs[i].stFrameRate.s32SrcFrameRate = pstCtx->s32SrcChnRate;
+        pstAvsChnAttrs[i].stFrameRate.s32DstFrameRate = pstCtx->s32DstChnRate;
+        pstAvsChnAttrs[i].u32FrameBufCnt              = pstCtx->u32FrameBufCnt;
+    }
+
+    return s32Ret;
+}
+
 RK_S32 TEST_AVS_ModInit(TEST_AVS_CTX_S *pstCtx) {
     RK_S32           s32Ret = RK_SUCCESS;
     MB_BLK           srcBlk = MB_INVALID_HANDLE;
     AVS_GRP_ATTR_S stAvsGrpAttr;
+    AVS_PIPE_ATTR_S stAvsPipeAttr[AVS_PIPE_NUM];
     AVS_CHN_ATTR_S stAvsChnAttr[AVS_MAX_CHN_NUM];
 
-    s32Ret = TEST_AVS_InitAttr(pstCtx, &stAvsGrpAttr, stAvsChnAttr);
+    s32Ret = TEST_AVS_InitAttr(pstCtx, &stAvsGrpAttr, stAvsPipeAttr, stAvsChnAttr);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("avs [%d, %d] TEST_AVS_InitAttr failed: %#x!",
                 pstCtx->s32GrpIndex, 0, s32Ret);
@@ -815,8 +927,8 @@ RK_S32 TEST_AVS_ModInit(TEST_AVS_CTX_S *pstCtx) {
         }
     }
 
-    s32Ret = TEST_AVS_Start(pstCtx->s32GrpIndex, pstCtx->s32ChnNum,
-                             &stAvsGrpAttr, stAvsChnAttr);
+    s32Ret = TEST_AVS_Start(pstCtx->s32GrpIndex, pstCtx->s32PipeNum, pstCtx->s32ChnNum,
+                             &stAvsGrpAttr, stAvsPipeAttr, stAvsChnAttr);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("avs [%d, %d] TEST_AVS_Start failed: %#x!",
                 pstCtx->s32GrpIndex, 0, s32Ret);

@@ -20,16 +20,22 @@
 #include <cstring>
 #include <cstdlib>
 #include <unistd.h>
+#include <fcntl.h>
 #include <pthread.h>
+#ifndef HAVE_C_COMPILER
 #include <sys/stat.h>
 #include <sys/poll.h>
 #include <sys/types.h>
+#else
+#include "rk_osal.h"
+#endif
 #include "rk_debug.h"
 #include "rk_mpi_vdec.h"
+#include "rk_mpi_vpss.h"
 #include "rk_mpi_sys.h"
 #include "rk_mpi_mb.h"
 #include "rk_mpi_cal.h"
-#include "rk_mpi_vo.h"
+
 #include "test_comm_argparse.h"
 #include "test_comm_utils.h"
 
@@ -55,12 +61,10 @@ typedef struct _rkMpiVDECCtx {
     RK_U32 u32InputMode;
     RK_CODEC_ID_E enCodecId;
     RK_U32 u32CompressMode;
+    RK_U32 u32VideoFormat;
     RK_U32 u32FrameBufferCnt;
     pthread_t pVdecThread;
     pthread_t pGetPicThread;
-    RK_U32 u32StreamIndex;
-    void  *pExtraData;
-    RK_U32 u32ExtraDataSize;
     RK_U32 u32ReadSize;
     RK_BOOL threadExit;
     RK_S32 s32ChnFd;
@@ -69,79 +73,172 @@ typedef struct _rkMpiVDECCtx {
     RK_S32 s32OutputPixFmt;
     RK_BOOL bEnableDei;
     RK_BOOL bEnableColmv;
+    VDEC_LIB_E enLib;
+    RK_S32 s32VProcDevType;
 } TEST_VDEC_CTX_S;
 
-static void dump_frame_to_file(VIDEO_FRAME_INFO_S *pstFrame, FILE *fp) {
-    RK_U32 i;
-    RK_U32 width    = 0;
-    RK_U32 height   = 0;
-    RK_U32 h_stride = 0;
-    RK_U32 v_stride = 0;
-    RK_U8 *base_y = RK_NULL;
-    RK_U8 *base_c = RK_NULL;
-    RK_U8 *base = RK_NULL;
+static RK_CODEC_ID_E detect_codec_id_from_uri(const char *srcFileUri) {
+    if (srcFileUri == RK_NULL) {
+        return RK_VIDEO_ID_Unused;
+    }
 
-    if (NULL == fp)
-        return;
+    if (strstr(srcFileUri, ".hevc") || strstr(srcFileUri, ".h265") || strstr(srcFileUri, ".265")) {
+        return RK_VIDEO_ID_HEVC;
+    } else if (strstr(srcFileUri, ".264") || strstr(srcFileUri, ".h264") || strstr(srcFileUri, ".avc")) {
+        return RK_VIDEO_ID_AVC;
+    } else if (strstr(srcFileUri, ".mjpeg") || strstr(srcFileUri, ".mjpg")) {
+        return RK_VIDEO_ID_MJPEG;
+    } else if (strstr(srcFileUri, ".jpeg") || strstr(srcFileUri, ".jpg")) {
+        return RK_VIDEO_ID_JPEG;
+    }
 
-    base = (RK_U8 *)RK_MPI_MB_Handle2VirAddr(pstFrame->stVFrame.pMbBlk);
-    RK_MPI_SYS_MmzFlushCache(pstFrame->stVFrame.pMbBlk, RK_TRUE);
-    width = pstFrame->stVFrame.u32Width;
-    height = pstFrame->stVFrame.u32Height;
+    return RK_VIDEO_ID_Unused;
+}
 
-    switch (pstFrame->stVFrame.enPixelFormat) {
-        case RK_FMT_YUV420SP_VU :
-        case RK_FMT_YUV420SP : {
-            h_stride = pstFrame->stVFrame.u32VirWidth;
-            v_stride = pstFrame->stVFrame.u32VirHeight;
+static unsigned h264_get_next_frame_size(int fd, unsigned char nal[5], int *eos) {
+    int frameType = 0;
+    int isNalu = 0;
+    int isFrame = 0;
+    unsigned size = 0;
+    off_t filesize;
 
-            base_y = base;
-            base_c = base + h_stride * v_stride;
+    off_t pos = lseek(fd, 0, SEEK_CUR);
+    filesize = lseek(fd, 0, SEEK_END);
+    lseek(fd, pos, SEEK_SET);
 
-            for (i = 0; i < height; i++, base_y += h_stride) {
-                fwrite(base_y, 1, width, fp);
+    while (1) {
+        nal[0] = nal[1];
+        nal[1] = nal[2];
+        nal[2] = nal[3];
+        nal[3] = nal[4];
+        if (read(fd, &nal[4], 1) != 1) {
+            *eos = (lseek(fd, 0, SEEK_CUR) == filesize) ? 1 : 0;
+            lseek(fd, pos, SEEK_SET);
+            return size;
+        }
+        size++;
+
+        if (isNalu) {
+            isNalu = 0;
+            frameType = nal[4] & 0x1F;
+            if (frameType == 5 || frameType == 1)
+                isFrame = 1;
+        }
+
+        if ((nal[0] != 0x00 && nal[1] == 0x00 && nal[2] == 0x00 && nal[3] == 0x01) ||
+            (nal[1] == 0x00 && nal[2] == 0x00 && nal[3] == 0x00 && nal[4] == 0x01)) {
+            if (isFrame) {
+                size = nal[3] == 0x01 ? size - 3 : size - 4;
+                *eos = (lseek(fd, 0, SEEK_CUR) == filesize) ? 1 : 0;
+                lseek(fd, pos, SEEK_SET);
+                return size;
+            } else {
+                isNalu = 1;
             }
-            for (i = 0; i < height / 2; i++, base_c += h_stride) {
-                fwrite(base_c, 1, width, fp);
+        }
+    }
+}
+
+static unsigned h265_get_next_frame_size(int fd, unsigned char nal[5], int *eos) {
+    int frameType = 0;
+    int isNalu = 0;
+    int isFrame = 0;
+    unsigned size = 0;
+    off_t filesize;
+
+    off_t pos = lseek(fd, 0, SEEK_CUR);
+    filesize = lseek(fd, 0, SEEK_END);
+    lseek(fd, pos, SEEK_SET);
+
+    while (1) {
+        nal[0] = nal[1];
+        nal[1] = nal[2];
+        nal[2] = nal[3];
+        nal[3] = nal[4];
+        if (read(fd, &nal[4], 1) != 1) {
+            *eos = (lseek(fd, 0, SEEK_CUR) == filesize) ? 1 : 0;
+            lseek(fd, pos, SEEK_SET);
+            return size;
+        }
+        size++;
+
+        if (isNalu) {
+            if (!frameType) {
+                frameType = nal[4] << 8;
+                continue;
+            } else {
+                isNalu = 0;
+                frameType |= nal[4];
             }
-        } break;
+            if (frameType == 0x2601 || frameType == 0x0201)
+                isFrame = 1;
+        }
 
-        case RK_FMT_YUV420SP_10BIT : {
-            h_stride = pstFrame->stVFrame.u32VirWidth * 10 / 8;
-            v_stride = pstFrame->stVFrame.u32VirHeight;
-
-            base_y = base;
-            base_c = base + h_stride * v_stride;
-
-            for (i = 0; i < height; i++, base_y += h_stride) {
-                fwrite(base_y, 1, width, fp);
+        if ((nal[0] != 0x00 && nal[1] == 0x00 && nal[2] == 0x00 && nal[3] == 0x01) ||
+            (nal[1] == 0x00 && nal[2] == 0x00 && nal[3] == 0x00 && nal[4] == 0x01)) {
+            if (isFrame) {
+                size = nal[3] == 0x01 ? size - 3 : size - 4;
+                *eos = (lseek(fd, 0, SEEK_CUR) == filesize) ? 1 : 0;
+                lseek(fd, pos, SEEK_SET);
+                return size;
+            } else {
+                frameType = 0;
+                isNalu = 1;
             }
-            for (i = 0; i < height / 2; i++, base_c += h_stride) {
-                fwrite(base_c, 1, width, fp);
-            }
-        } break;
+        }
+    }
+}
 
-        case RK_FMT_RGB565:
-        case RK_FMT_BGR565: {
-            h_stride = pstFrame->stVFrame.u32VirWidth * 2;
-            v_stride = pstFrame->stVFrame.u32VirHeight;
-            base_y = base;
+static int mjpeg_get_next_frame_size(int fd) {
+    off_t start_pos = lseek(fd, 0, SEEK_CUR);
+    if (start_pos < 0) {
+        RK_LOGE("lseek failed: %s", strerror(errno));
+        return -1;
+    }
 
-            for (i = 0; i < height; i++, base_y += h_stride)
-                fwrite(base_y, 1, width * 2, fp);
-        } break;
-        case RK_FMT_RGB888:
-        case RK_FMT_BGR888: {
-            h_stride = pstFrame->stVFrame.u32VirWidth * 3;
-            v_stride = pstFrame->stVFrame.u32VirHeight;
-            base_y = base;
+    off_t cur_pos = start_pos;
+    off_t filesize = lseek(fd, 0, SEEK_END);
+    lseek(fd, cur_pos, SEEK_SET);
 
-            for (i = 0; i < height; i++, base_y += h_stride)
-                fwrite(base_y, 1, width * 3, fp);
-        } break;
-        default : {
-            RK_LOGE("not supported format %d\n", pstFrame->stVFrame.enPixelFormat);
-        } break;
+    // 1) find SOI (FFD8)
+    RK_U8 prev = 0;
+    RK_U8 cur = 0;
+    ssize_t n = 0;
+    off_t soi_pos = -1;
+    while (1) {
+        n = read(fd, &cur, 1);
+        if (n != 1) {
+            lseek(fd, start_pos, SEEK_SET);
+            return -1;
+        }
+        if (prev == 0xFF && cur == 0xD8) {
+            soi_pos = lseek(fd, -2, SEEK_CUR);
+            break;
+        }
+        prev = cur;
+    }
+
+    if (soi_pos < 0) {
+        lseek(fd, start_pos, SEEK_SET);
+        return -1;
+    }
+
+    // 2) find EOI (FFD9), count size from SOI
+    lseek(fd, soi_pos, SEEK_SET);
+    int length = 0;
+    prev = 0;
+    while (1) {
+        n = read(fd, &cur, 1);
+        if (n != 1) {
+            lseek(fd, soi_pos, SEEK_SET);
+            return length > 0 ? length : -1;
+        }
+        length++;
+        if (prev == 0xFF && cur == 0xD9) {
+            lseek(fd, soi_pos, SEEK_SET);
+            return length;
+        }
+        prev = cur;
     }
 }
 
@@ -150,19 +247,18 @@ static RK_S32 check_options(const TEST_VDEC_CTX_S *ctx) {
         goto __FAILED;
     }
 
-    if (ctx->u32InputMode == VIDEO_MODE_STREAM) {
-        if (ctx->enCodecId <= RK_VIDEO_ID_Unused ||
-            ctx->u32SrcWidth <= 0 ||
-            ctx->u32SrcHeight <= 0) {
-            goto __FAILED;
-        }
+    if (ctx->enCodecId <= RK_VIDEO_ID_Unused) {
+        goto __FAILED;
+    }
+
+    if (ctx->u32SrcWidth <= 0 || ctx->u32SrcHeight <= 0) {
+        goto __FAILED;
     }
     return RK_SUCCESS;
 
 __FAILED:
     return RK_FAILURE;
 }
-
 
 RK_S32 mpi_vdec_poll_event(RK_S32 timeoutMsec, RK_S32 fd) {
     RK_S32 num_fds = 1;
@@ -195,6 +291,8 @@ RK_S32 mpi_create_vdec(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch, VIDEO_MODE_E enMode) 
     memset(&stAttr, 0, sizeof(VDEC_CHN_ATTR_S));
     memset(&stVdecParam, 0, sizeof(VDEC_CHN_PARAM_S));
     memset(&stModParam, 0, sizeof(VDEC_MOD_PARAM_S));
+    memset(&stVdecPicBufAttr, 0, sizeof(VDEC_PIC_BUF_ATTR_S));
+    memset(&stMbPicCalResult, 0, sizeof(MB_PIC_CAL_S));
 
     if (ctx->bEnableMbPool) {
         stModParam.enVdecMBSource = MB_SOURCE_USER;
@@ -205,12 +303,37 @@ RK_S32 mpi_create_vdec(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch, VIDEO_MODE_E enMode) 
         }
     }
 
+    stVdecPicBufAttr.enCodecType = ctx->enCodecId;
+    stVdecPicBufAttr.stPicBufAttr.u32Width = ctx->u32SrcWidth;
+    stVdecPicBufAttr.stPicBufAttr.u32Height = ctx->u32SrcHeight;
+    stVdecPicBufAttr.stPicBufAttr.enPixelFormat = (PIXEL_FORMAT_E)ctx->s32OutputPixFmt;
+    stVdecPicBufAttr.stPicBufAttr.enCompMode = (COMPRESS_MODE_E)ctx->u32CompressMode;
+    s32Ret = RK_MPI_CAL_VDEC_GetPicBufferSize(&stVdecPicBufAttr, &stMbPicCalResult);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("get picture buffer size failed. err 0x%x", s32Ret);
+        return s32Ret;
+    }
+
+    stAttr.enLib = ctx->enLib;
     stAttr.enMode = enMode;
     stAttr.enType = ctx->enCodecId;
     stAttr.u32PicWidth = ctx->u32SrcWidth;
     stAttr.u32PicHeight = ctx->u32SrcHeight;
-    stAttr.u32FrameBufCnt = ctx->u32FrameBufferCnt;
+    if (ctx->bEnableDei) {
+        // iep must remain 5 buffers for deinterlace
+        stAttr.u32FrameBufCnt = ctx->u32FrameBufferCnt + 5;
+    } else {
+        stAttr.u32FrameBufCnt = ctx->u32FrameBufferCnt;
+    }
     stAttr.u32StreamBufCnt = MAX_STREAM_CNT;
+    /*
+     * if decode 10bit stream, need specify the u32FrameBufSize,
+     * other conditions can be set to 0, calculated internally.
+     */
+    stAttr.u32FrameBufSize = stMbPicCalResult.u32MBSize;
+    stAttr.u32FrameBufDepth = 8;
+    stAttr.enPixelFormat = (PIXEL_FORMAT_E)ctx->s32OutputPixFmt;
+    stAttr.enCompressMode = (COMPRESS_MODE_E)ctx->u32CompressMode;
 
     if (!ctx->bEnableColmv) {
         stAttr.stVdecVideoAttr.bTemporalMvpEnable = RK_FALSE;
@@ -222,11 +345,13 @@ RK_S32 mpi_create_vdec(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch, VIDEO_MODE_E enMode) 
         return s32Ret;
     }
 
-    if (ctx->enCodecId == RK_VIDEO_ID_MJPEG) {
+    stVdecParam.enType = ctx->enCodecId;
+    if (ctx->enCodecId == RK_VIDEO_ID_MJPEG || ctx->enCodecId == RK_VIDEO_ID_JPEG) {
         stVdecParam.stVdecPictureParam.enPixelFormat = (PIXEL_FORMAT_E)ctx->s32OutputPixFmt;
     } else {
         stVdecParam.stVdecVideoParam.enCompressMode = (COMPRESS_MODE_E)ctx->u32CompressMode;
     }
+    stVdecParam.stVdecVideoParam.enVideoFormat = (VIDEO_FORMAT_E)ctx->u32VideoFormat;
     if (ctx->bEnableDei) {
         stVdecParam.stVdecVideoParam.bDeiEn = ctx->bEnableDei;
     }
@@ -250,18 +375,7 @@ RK_S32 mpi_create_vdec(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch, VIDEO_MODE_E enMode) 
     if (ctx->bEnableMbPool) {
         memset(&stMbPoolCfg, 0, sizeof(MB_POOL_CONFIG_S));
 
-        stVdecPicBufAttr.enCodecType = ctx->enCodecId;
-        stVdecPicBufAttr.stPicBufAttr.u32Width = ctx->u32SrcWidth;
-        stVdecPicBufAttr.stPicBufAttr.u32Height = ctx->u32SrcHeight;
-        stVdecPicBufAttr.stPicBufAttr.enPixelFormat = (PIXEL_FORMAT_E)ctx->s32OutputPixFmt;
-        stVdecPicBufAttr.stPicBufAttr.enCompMode = (COMPRESS_MODE_E)ctx->u32CompressMode;
-        s32Ret = RK_MPI_CAL_VDEC_GetPicBufferSize(&stVdecPicBufAttr, &stMbPicCalResult);
-        if (s32Ret != RK_SUCCESS) {
-            RK_LOGE("get picture buffer size failed. err 0x%x", s32Ret);
-            return s32Ret;
-        }
-
-        stMbPoolCfg.u64MBSize = stMbPicCalResult.u32MBSize;;
+        stMbPoolCfg.u64MBSize = stMbPicCalResult.u32MBSize;
         stMbPoolCfg.u32MBCnt  = 10;
         stMbPoolCfg.enRemapMode = MB_REMAP_MODE_CACHED;
         stMbPoolCfg.bPreAlloc = RK_TRUE;
@@ -277,6 +391,71 @@ RK_S32 mpi_create_vdec(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch, VIDEO_MODE_E enMode) 
         }
     }
 
+    if (ctx->u32CompressMode == 2) {
+        //create vpss
+        VPSS_GRP_ATTR_S stGrpAttr;
+        VPSS_CHN_ATTR_S stChnAttr;
+        RK_S32 s32VpssGrp = 0;
+        RK_S32 s32VpssChn = 0;
+
+        memset(&stGrpAttr, 0, sizeof(VPSS_GRP_ATTR_S));
+        memset(&stChnAttr, 0, sizeof(VPSS_CHN_ATTR_S));
+
+        stGrpAttr.u32MaxW = ctx->u32SrcWidth;
+        stGrpAttr.u32MaxH = ctx->u32SrcHeight;
+        stGrpAttr.enPixelFormat = RK_FMT_YUV420SP;
+        stGrpAttr.enCompressMode = (COMPRESS_MODE_E)ctx->u32CompressMode;
+        stGrpAttr.stFrameRate.s32SrcFrameRate = -1;
+        stGrpAttr.stFrameRate.s32DstFrameRate = -1;
+        stGrpAttr.enVProcDev = (VIDEO_PROC_DEV_TYPE_E)ctx->s32VProcDevType;
+        stChnAttr.enChnMode = VPSS_CHN_MODE_USER;
+        stChnAttr.enCompressMode = COMPRESS_MODE_NONE;
+        stChnAttr.enDynamicRange = DYNAMIC_RANGE_SDR8;
+        stChnAttr.enPixelFormat = RK_FMT_YUV420SP;
+        stChnAttr.stFrameRate.s32SrcFrameRate = -1;
+        stChnAttr.stFrameRate.s32DstFrameRate = -1;
+        stChnAttr.u32Width = ctx->u32SrcWidth;
+        stChnAttr.u32Height = ctx->u32SrcHeight;
+        stChnAttr.u32FrameBufCnt = 3;
+        stChnAttr.u32Depth = 1;
+
+        s32Ret = RK_MPI_VPSS_CreateGrp(s32VpssGrp, &stGrpAttr);
+        if (s32Ret) {
+          RK_LOGE("RK_MPI_VPSS_CreateGrp[%d] failed[%x]", s32VpssGrp, s32Ret);
+          return s32Ret;
+        }
+
+        s32Ret = RK_MPI_VPSS_StartGrp(s32VpssGrp);
+        if (s32Ret) {
+          RK_LOGE("RK_MPI_VPSS_StartGrp[%d] failed[%x]", s32VpssGrp, s32Ret);
+          return s32Ret;
+        }
+
+        s32Ret = RK_MPI_VPSS_ResetGrp(s32VpssGrp);
+        if (s32Ret) {
+          RK_LOGE("RK_MPI_VPSS_ResetGrp[%d] failed[%x]", s32VpssGrp, s32Ret);
+        }
+
+        s32Ret = RK_MPI_VPSS_SetVProcDev(s32VpssGrp, (VIDEO_PROC_DEV_TYPE_E)ctx->s32VProcDevType);
+        if (s32Ret) {
+          RK_LOGE("RK_MPI_VPSS_SetVProcDev[%d] failed[%x]", s32VpssGrp, s32Ret);
+          return s32Ret;
+        }
+
+
+        s32Ret = RK_MPI_VPSS_SetChnAttr(s32VpssGrp, s32VpssChn, &stChnAttr);
+        if (s32Ret) {
+          RK_LOGE("RK_MPI_VPSS_SetChnAttr[%d, %d] failed with[%x]", s32VpssGrp, s32VpssChn, s32Ret);
+          return s32Ret;
+        }
+
+        s32Ret = RK_MPI_VPSS_EnableChn(s32VpssGrp, s32VpssChn);
+        if (s32Ret) {
+          RK_LOGE("RK_MPI_VPSS_EnableChn[%d, %d] failed[%x]", s32VpssGrp, s32VpssChn, s32Ret);
+          return s32Ret;
+        }
+    }
+
     s32Ret = RK_MPI_VDEC_StartRecvStream(ctx->u32ChnIndex);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("start recv chn %d failed %x! ", ctx->u32ChnIndex, s32Ret);
@@ -288,6 +467,15 @@ RK_S32 mpi_create_vdec(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch, VIDEO_MODE_E enMode) 
 
 RK_S32 mpi_destory_vdec(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch) {
     RK_MPI_VDEC_StopRecvStream(s32Ch);
+
+    if (ctx->u32CompressMode == 2) {
+        RK_S32 s32VpssGrp = 0;
+        RK_S32 s32VpssChn = 0;
+
+        RK_MPI_VPSS_DisableChn(s32VpssGrp, s32VpssChn);
+        RK_MPI_VPSS_StopGrp(s32VpssGrp);
+        RK_MPI_VPSS_DestroyGrp(s32VpssGrp);
+    }
 
     if (ctx->s32ChnFd > 0) {
         RK_MPI_VDEC_CloseFd(s32Ch);
@@ -318,17 +506,50 @@ RK_S32 mpi_create_stream_mode(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch) {
 }
 
 RK_S32 mpi_create_frame_mode(TEST_VDEC_CTX_S *ctx, RK_S32 s32Ch) {
-    RK_S32 s32Ret = RK_SUCCESS;
+    return mpi_create_vdec(ctx, s32Ch, (VIDEO_MODE_E)ctx->u32InputMode);
+}
 
-    s32Ret = mpi_create_vdec(ctx, s32Ch, VIDEO_MODE_FRAME);
-    if (s32Ret != RK_SUCCESS) {
-        goto __FAILED;
+void* mpi_get_vpss(void *pArgs) {
+    TEST_VDEC_CTX_S *ctx = reinterpret_cast<TEST_VDEC_CTX_S *>(pArgs);
+    FILE *fp = RK_NULL;
+    VIDEO_FRAME_INFO_S sFrame;
+    RK_S32 s32Ret;
+    char name[256] = {0};
+    RK_S32 s32FrameCount = 0;
+
+    memset(&sFrame, 0, sizeof(VIDEO_FRAME_INFO_S));
+
+    if (ctx->dstFilePath != RK_NULL) {
+        mkdir(ctx->dstFilePath, 0777);
+        snprintf(name, sizeof(name), "%svpss_%d.bin", ctx->dstFilePath, ctx->u32ChnIndex);
+
+        fp = fopen(name, "wb");
+        if (fp == RK_NULL) {
+            RK_LOGE("can't open output file %s\n", name);
+            return NULL;
+        }
     }
 
-    return s32Ret;
-__FAILED:
+    memset(&sFrame, 0, sizeof(VIDEO_FRAME_INFO_S));
+    while (!ctx->threadExit) {
+        s32Ret = RK_MPI_VPSS_GetChnFrame(0, 0, &sFrame, 1000);
+        if (s32Ret >= 0) {
+            if (RK_MPI_MB_GetLength(sFrame.stVFrame.pMbBlk) > 0) {
+                TEST_COMM_DumpFrame2File(&sFrame, fp);
+                s32FrameCount++;
+                RK_LOGE("get vpss frame %d", s32FrameCount);
+            }
 
-    return RK_FAILURE;
+            RK_MPI_VPSS_ReleaseChnFrame(0, 0, &sFrame);
+        } else {
+            usleep(1000llu);
+        }
+    }
+
+    if (fp)
+        fclose(fp);
+    RK_LOGI("%s out", __FUNCTION__);
+    return RK_NULL;
 }
 
 void* mpi_get_pic(void *pArgs) {
@@ -352,36 +573,47 @@ void* mpi_get_pic(void *pArgs) {
         }
     }
 
+    memset(&sFrame, 0, sizeof(VIDEO_FRAME_INFO_S));
     while (!ctx->threadExit) {
-        if (ctx->s32ChnFd > 0) {
-            s32Ret = mpi_vdec_poll_event(-1, ctx->s32ChnFd);
-            if (s32Ret < 0) {
+            if (ctx->s32ChnFd > 0) {
+                s32Ret = mpi_vdec_poll_event(-1, ctx->s32ChnFd);
+                if (s32Ret < 0) {
+                    if (ctx->threadExit)
+                        break;
+
+                    usleep(1000llu);
+                    continue;
+                }
+            }
+
+            s32Ret = RK_MPI_VDEC_GetFrame(ctx->u32ChnIndex, &sFrame, MAX_TIME_OUT_MS);
+            if (s32Ret >= 0) {
+                if (RK_MPI_MB_GetLength(sFrame.stVFrame.pMbBlk) > 0) {
+                    TEST_COMM_DumpFrame2File(&sFrame, fp);
+                    s32FrameCount++;
+                    RK_LOGI("get chn %d frame %d", ctx->u32ChnIndex, s32FrameCount);
+                }
+
+                if (ctx->u32CompressMode == 2) {
+                    s32Ret = RK_MPI_VPSS_SendFrame(0, 0, &sFrame, -1);
+                    if (s32Ret != RK_SUCCESS) {
+                        RK_LOGE("Send vpssframe failed[%d]", s32Ret);
+                    }
+                }
+
+                if ((sFrame.stVFrame.u32FrameFlag & FRAME_FLAG_SNAP_END) == FRAME_FLAG_SNAP_END) {
+                    RK_MPI_VDEC_ReleaseFrame(ctx->u32ChnIndex, &sFrame);
+                    RK_LOGI("chn %d reach eos frame.", ctx->u32ChnIndex);
+                    break;
+                }
+
+                RK_MPI_VDEC_ReleaseFrame(ctx->u32ChnIndex, &sFrame);
+            } else {
                 if (ctx->threadExit)
                     break;
 
                 usleep(1000llu);
-                continue;
             }
-        }
-
-        s32Ret = RK_MPI_VDEC_GetFrame(ctx->u32ChnIndex, &sFrame, MAX_TIME_OUT_MS);
-        if (s32Ret >= 0) {
-            s32FrameCount++;
-            RK_LOGI("get chn %d frame %d", ctx->u32ChnIndex, s32FrameCount);
-            if ((sFrame.stVFrame.u32FrameFlag & FRAME_FLAG_SNAP_END) == FRAME_FLAG_SNAP_END) {
-                RK_MPI_VDEC_ReleaseFrame(ctx->u32ChnIndex, &sFrame);
-                RK_LOGI("chn %d reach eos frame.", ctx->u32ChnIndex);
-                break;
-            }
-
-            dump_frame_to_file(&sFrame, fp);
-            RK_MPI_VDEC_ReleaseFrame(ctx->u32ChnIndex, &sFrame);
-        } else {
-            if (ctx->threadExit)
-                break;
-
-            usleep(1000llu);
-        }
     }
 
     if (fp)
@@ -402,48 +634,32 @@ static void* mpi_send_stream(void *pArgs) {
     RK_S32 s32Size = 0;
     RK_S32 s32Ret = 0;
     RK_U8 *data = RK_NULL;
-    FILE *fp = RK_NULL;
+    int fd = -1;
     MB_BLK buffer = RK_NULL;
     MB_EXT_CONFIG_S pstMbExtConfig;
-    VDEC_CHN_STATUS_S staus;
-    VDEC_CHN_ATTR_S stAttr;
-    VDEC_CHN_PARAM_S stVdecParam;
     VDEC_STREAM_S stStream;
     RK_S32 s32PacketCount = 0;
     RK_S32 s32ReachEOS = 0;
 
     memset(&stStream, 0, sizeof(VDEC_STREAM_S));
 
-    fp = fopen(ctx->srcFileUri, "r");
-    if (fp == RK_NULL) {
+    fd = open(ctx->srcFileUri, O_RDONLY);
+    if (fd < 0) {
         RK_LOGE("open file %s failed", ctx->srcFileUri);
         return RK_NULL;
     }
 
     while (!ctx->threadExit) {
+        if (ctx->enCodecId == RK_VIDEO_ID_MJPEG || ctx->enCodecId == RK_VIDEO_ID_JPEG) {
+            int length = mjpeg_get_next_frame_size(fd);
+            RK_LOGI("get mjpeg length %d", length);
+            ctx->u32ReadSize = length > 0 ? length : 1024;
+        }
         data = reinterpret_cast<RK_U8 *>(calloc(ctx->u32ReadSize, sizeof(RK_U8)));
         memset(data, 0, ctx->u32ReadSize);
-        s32Size = fread(data, 1, ctx->u32ReadSize, fp);
+        s32Size = read(fd, data, ctx->u32ReadSize);
         if (s32Size <= 0) {
-            if (ctx->s32LoopCount--) {
-                mpi_vdec_free(data);
-                s32ReachEOS = 0;
-                fseek(fp, 0, SEEK_SET);
-                RK_LOGI("ctx->s32LoopCount = %d",ctx->s32LoopCount);
-                if (ctx->u32ChnIndex) {
-                    for (int i = 0; i < ctx->u32ChNum; i++) {
-                        VO_CHN_ATTR_S stChnAttr;
-                        RK_MPI_VO_GetChnAttr(0, i, &stChnAttr);
-                        if (ctx->s32LoopCount % 2)
-                            stChnAttr.u32Priority = ctx->u32ChNum - i;
-                        else
-                            stChnAttr.u32Priority = i;
-                        RK_MPI_VO_SetChnAttr(0, i, &stChnAttr);
-                    }
-                }
-                continue;
-            } else
-               s32ReachEOS = 1;
+            s32ReachEOS = 1;
         }
 
         memset(&pstMbExtConfig, 0, sizeof(MB_EXT_CONFIG_S));
@@ -473,7 +689,7 @@ __RETRY:
         } else {
             s32PacketCount++;
             RK_MPI_MB_ReleaseMB(stStream.pMbBlk);
-            //RK_LOGI("send chn %d packet %d", ctx->u32ChnIndex, s32PacketCount);
+            RK_LOGI("send chn %d packet %d", ctx->u32ChnIndex, s32PacketCount);
         }
         if (s32ReachEOS) {
             RK_LOGI("chn %d input reach EOS", ctx->u32ChnIndex);
@@ -481,103 +697,134 @@ __RETRY:
         }
     }
 
-    if (fp)
-        fclose(fp);
+    if (fd >= 0)
+        close(fd);
 
     RK_LOGI("%s out\n", __FUNCTION__);
     return RK_NULL;
 }
 
-static RK_S32 create_vo(RK_U32 ChCnt) {
-    /* Enable VO */
-    VO_PUB_ATTR_S VoPubAttr;
-    VO_VIDEO_LAYER_ATTR_S stLayerAttr;
-    RK_S32 s32Ret = RK_SUCCESS;
-    VO_CHN_ATTR_S stChnAttr;
-    VO_LAYER VoLayer = 0;
-    VO_DEV VoDev = 0;
+void* mpi_send_frame(void *pArgs) {
+    TEST_VDEC_CTX_S *ctx = reinterpret_cast<TEST_VDEC_CTX_S *>(pArgs);
+    RK_S32 s32Size = 0;
+    RK_S32 s32Ret = 0;
+    RK_U8 *data = RK_NULL;
+    int fd = -1;
+    MB_BLK buffer = RK_NULL;
+    MB_EXT_CONFIG_S pstMbExtConfig;
+    VDEC_STREAM_S stStream;
+    RK_S32 s32PacketCount = 0;
+    RK_S32 s32ReachEOS = 0;
+    unsigned char nal[5] = {0, 0, 0, 0, 0};
+    int eos = 0;
+    int frameSize = 0;
 
-    RK_MPI_VO_DisableLayer(VoLayer);
-    RK_MPI_VO_DisableLayer(4);
-    RK_MPI_VO_DisableLayer(5);
-    RK_MPI_VO_DisableLayer(6);
-    RK_MPI_VO_DisableLayer(7);
-    RK_MPI_VO_Disable(VoDev);
+    memset(&stStream, 0, sizeof(VDEC_STREAM_S));
 
-    memset(&VoPubAttr, 0, sizeof(VO_PUB_ATTR_S));
-    memset(&stLayerAttr, 0, sizeof(VO_VIDEO_LAYER_ATTR_S));
-
-    stLayerAttr.enPixFormat = RK_FMT_RGB888;
-    stLayerAttr.stDispRect.s32X = 0;
-    stLayerAttr.stDispRect.s32Y = 0;
-    stLayerAttr.u32DispFrmRt = 30;
-    stLayerAttr.stDispRect.u32Width = 1920;
-    stLayerAttr.stDispRect.u32Height = 1080;
-    stLayerAttr.stImageSize.u32Width = 1920;
-    stLayerAttr.stImageSize.u32Height = 1080;
-
-    s32Ret = RK_MPI_VO_BindLayer(VoLayer, VoDev, VO_LAYER_MODE_VIDEO);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("RK_MPI_VO_BindLayer failed,s32Ret:%d\n", s32Ret);
-        return RK_FAILURE;
+    fd = open(ctx->srcFileUri, O_RDONLY);
+    if (fd < 0) {
+        RK_LOGE("open file %s failed", ctx->srcFileUri);
+        return RK_NULL;
     }
 
-    s32Ret = RK_MPI_VO_GetPubAttr(VoDev, &VoPubAttr);
-    if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
-    }
+    while (!ctx->threadExit) {
+        if (ctx->enCodecId == RK_VIDEO_ID_AVC) {
+            frameSize = h264_get_next_frame_size(fd, nal, &eos);
+        } else if (ctx->enCodecId == RK_VIDEO_ID_HEVC) {
+            frameSize = h265_get_next_frame_size(fd, nal, &eos);
+        } else if (ctx->enCodecId == RK_VIDEO_ID_MJPEG || ctx->enCodecId == RK_VIDEO_ID_JPEG) {
+            frameSize = mjpeg_get_next_frame_size(fd);
+        } else {
+            RK_LOGE("unsupported codec id %d", ctx->enCodecId);
+            break;
+        }
 
-    VoPubAttr.enIntfType = VO_INTF_HDMI;
-    VoPubAttr.enIntfSync = VO_OUTPUT_DEFAULT;
+        if (frameSize <= 0) {
+            if (ctx->enCodecId == RK_VIDEO_ID_MJPEG || ctx->enCodecId == RK_VIDEO_ID_JPEG)
+                ctx->threadExit = RK_TRUE;
+            else
+                s32ReachEOS = eos ? 1 : 0;
+            break;
+        }
 
-    s32Ret = RK_MPI_VO_SetPubAttr(VoDev, &VoPubAttr);
-    if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
-    }
-    s32Ret = RK_MPI_VO_Enable(VoDev);
-    if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
-    }
+        data = reinterpret_cast<RK_U8 *>(calloc(frameSize, sizeof(RK_U8)));
+        if (data == RK_NULL) {
+            RK_LOGE("calloc failed, frameSize %d", frameSize);
+            break;
+        }
 
-    s32Ret = RK_MPI_VO_SetLayerAttr(VoLayer, &stLayerAttr);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("RK_MPI_VO_SetLayerAttr failed,s32Ret:%d\n", s32Ret);
-        return RK_FAILURE;
-    }
+        s32Size = read(fd, data, frameSize);
+        if (s32Size <= 0) {
+            mpi_vdec_free(data);
+            s32ReachEOS = 1;
+            break;
+        }
 
-    s32Ret = RK_MPI_VO_EnableLayer(VoLayer);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("RK_MPI_VO_EnableLayer failed,s32Ret:%d\n", s32Ret);
-        return RK_FAILURE;
-    }
+        memset(&pstMbExtConfig, 0, sizeof(MB_EXT_CONFIG_S));
+        pstMbExtConfig.pFreeCB = mpi_vdec_free;
+        pstMbExtConfig.pOpaque = data;
+        pstMbExtConfig.pu8VirAddr = data;
+        pstMbExtConfig.u64Size = s32Size;
+        RK_MPI_SYS_CreateMB(&buffer, &pstMbExtConfig);
 
-    for (int i = 0; i < ChCnt; i++) {
-        stChnAttr.stRect.u32Width = stLayerAttr.stImageSize.u32Width / ChCnt;
-        stChnAttr.stRect.u32Height = stLayerAttr.stImageSize.u32Height / ChCnt;
-        stChnAttr.stRect.s32X = i * stChnAttr.stRect.u32Width / 2;
-        stChnAttr.stRect.s32Y = i * stChnAttr.stRect.u32Height / 2;
-        stChnAttr.u32Priority = i;
-        stChnAttr.u32FgAlpha = 128;
-        stChnAttr.u32BgAlpha = 0;
-
-        s32Ret = RK_MPI_VO_SetChnAttr(VoLayer, i, &stChnAttr);
-        if (s32Ret != RK_SUCCESS) {
-            RK_LOGE("set chn Attr failed,s32Ret:%d\n", s32Ret);
-            return RK_FAILURE;
+        stStream.u64PTS = 0;
+        stStream.pMbBlk = buffer;
+        stStream.u32Len = s32Size;
+        stStream.bEndOfStream = RK_FALSE;
+        stStream.bEndOfFrame = RK_FALSE;
+        stStream.bBypassMbBlk = RK_TRUE;
+__FRAME_RETRY:
+        s32Ret = RK_MPI_VDEC_SendStream(ctx->u32ChnIndex, &stStream, MAX_TIME_OUT_MS);
+        if (s32Ret < 0) {
+            if (ctx->threadExit) {
+                mpi_vdec_free(data);
+                RK_MPI_MB_ReleaseMB(stStream.pMbBlk);
+                break;
+            }
+            usleep(1000llu);
+            goto __FRAME_RETRY;
+        } else {
+            s32PacketCount++;
+            RK_MPI_MB_ReleaseMB(stStream.pMbBlk);
+            RK_LOGI("send chn %d frame-packet %d", ctx->u32ChnIndex, s32PacketCount);
         }
     }
 
-    return s32Ret;
+    if (s32ReachEOS) {
+        data = reinterpret_cast<RK_U8 *>(calloc(1024, sizeof(RK_U8)));
+        if (data != RK_NULL) {
+            memset(&pstMbExtConfig, 0, sizeof(MB_EXT_CONFIG_S));
+            pstMbExtConfig.pFreeCB = mpi_vdec_free;
+            pstMbExtConfig.pOpaque = data;
+            pstMbExtConfig.pu8VirAddr = data;
+            pstMbExtConfig.u64Size = 1024;
+            RK_MPI_SYS_CreateMB(&buffer, &pstMbExtConfig);
+
+            stStream.u64PTS = 0;
+            stStream.pMbBlk = buffer;
+            stStream.u32Len = 1024;
+            stStream.bEndOfStream = RK_TRUE;
+            stStream.bEndOfFrame = RK_TRUE;
+            stStream.bBypassMbBlk = RK_TRUE;
+            RK_MPI_VDEC_SendStream(ctx->u32ChnIndex, &stStream, MAX_TIME_OUT_MS);
+            RK_MPI_MB_ReleaseMB(stStream.pMbBlk);
+            RK_LOGI("chn %d input reach EOS", ctx->u32ChnIndex);
+        }
+    }
+
+    if (fd >= 0)
+        close(fd);
+
+    RK_LOGI("%s out\n", __FUNCTION__);
+    return RK_NULL;
 }
 
-
 RK_S32 unit_test_mpi_vdec(TEST_VDEC_CTX_S *ctx) {
-    MPP_CHN_S stSrcChn, stDestChn;
-    RK_S32 s32Ret = RK_FAILURE;
     RK_U32 u32Ch = 0;
     TEST_VDEC_CTX_S vdecCtx[VDEC_MAX_CHN_NUM];
     pthread_t vdecThread[VDEC_MAX_CHN_NUM];
     pthread_t getPicThread[VDEC_MAX_CHN_NUM];
+    pthread_t getVpssThread[VDEC_MAX_CHN_NUM];
 
     for (u32Ch = 0; u32Ch < ctx->u32ChNum; u32Ch++) {
         if (ctx->u32ChNum > 1) {
@@ -585,46 +832,18 @@ RK_S32 unit_test_mpi_vdec(TEST_VDEC_CTX_S *ctx) {
         }
         memcpy(&(vdecCtx[u32Ch]), ctx, sizeof(TEST_VDEC_CTX_S));
 
-        // Does not support JPEG stream framing, read the size of one picture at a time
-        // and send it to the decoder.
-        if (ctx->u32InputMode == VIDEO_MODE_STREAM || ctx->enCodecId == RK_VIDEO_ID_MJPEG ||
-            ctx->enCodecId == RK_VIDEO_ID_JPEG) {
+        if (ctx->u32InputMode == VIDEO_MODE_STREAM) {
             mpi_create_stream_mode(&vdecCtx[u32Ch], u32Ch);
             pthread_create(&vdecThread[u32Ch], 0, mpi_send_stream, reinterpret_cast<void *>(&vdecCtx[u32Ch]));
         } else  {
-            return -1;
+            mpi_create_frame_mode(&vdecCtx[u32Ch], u32Ch);
+            pthread_create(&vdecThread[u32Ch], 0, mpi_send_frame, reinterpret_cast<void *>(&vdecCtx[u32Ch]));
         }
 
-         //pthread_create(&getPicThread[u32Ch], 0, mpi_get_pic, reinterpret_cast<void *>(&vdecCtx[u32Ch]));
-    }
+        pthread_create(&getPicThread[u32Ch], 0, mpi_get_pic, reinterpret_cast<void *>(&vdecCtx[u32Ch]));
 
-    s32Ret = create_vo(ctx->u32ChNum);
-    if (s32Ret != RK_SUCCESS) {
-        RK_LOGE("create vo ch failed");
-        return -1;
-    }
-    // bind vi to vo
-    for (int i = 0; i < ctx->u32ChNum; i++) {
-        stSrcChn.enModId    = RK_ID_VDEC;
-        stSrcChn.s32DevId   = 0;
-        stSrcChn.s32ChnId   = i;
-
-        stDestChn.enModId   = RK_ID_VO;
-        stDestChn.s32DevId  = 0;
-        stDestChn.s32ChnId  = i;
-
-        s32Ret = RK_MPI_SYS_Bind(&stSrcChn, &stDestChn);
-        if (s32Ret != RK_SUCCESS) {
-            RK_LOGE("vi band vo fail:%x", s32Ret);
-            return -1;
-        }
-
-        // enable vo
-        s32Ret = RK_MPI_VO_EnableChn(0, i);
-        if (s32Ret != RK_SUCCESS) {
-            RK_LOGE("Enalbe vo chn failed, s32Ret = %d\n", s32Ret);
-            return -1;
-        }
+        if (ctx->u32CompressMode == 2)
+            pthread_create(&getVpssThread[u32Ch], 0, mpi_get_vpss, reinterpret_cast<void *>(&vdecCtx[u32Ch]));
     }
 
     for (u32Ch = 0; u32Ch < ctx->u32ChNum; u32Ch++) {
@@ -632,6 +851,9 @@ RK_S32 unit_test_mpi_vdec(TEST_VDEC_CTX_S *ctx) {
         pthread_join(getPicThread[u32Ch], RK_NULL);
 
         vdecCtx[u32Ch].threadExit = RK_TRUE;
+        if (ctx->u32CompressMode == 2)
+            pthread_join(getVpssThread[u32Ch], RK_NULL);
+
         if (ctx->u32ChNum > 1) {
             mpi_destory_vdec(&vdecCtx[u32Ch], u32Ch);
         } else {
@@ -653,11 +875,13 @@ static void mpi_vdec_test_show_options(const TEST_VDEC_CTX_S *ctx) {
     RK_PRINT("channel index          : %d\n", ctx->u32ChnIndex);
     RK_PRINT("channel number         : %d\n", ctx->u32ChNum);
     RK_PRINT("output compress mode   : %d\n", ctx->u32CompressMode);
+    RK_PRINT("output video format    : %d\n", ctx->u32VideoFormat);
     RK_PRINT("input mode             : %d\n", ctx->u32InputMode);
     RK_PRINT("enable mb pool         : %d\n", ctx->bEnableMbPool);
     RK_PRINT("output pix format      : %d\n", ctx->s32OutputPixFmt);
     RK_PRINT("enable deinterlace     : %d\n", ctx->bEnableDei);
     RK_PRINT("enable colmv           : %d\n", ctx->bEnableColmv);
+    RK_PRINT("video process device   : %d\n", ctx->s32VProcDevType);
     return;
 }
 
@@ -670,7 +894,7 @@ int main(int argc, const char **argv) {
     TEST_VDEC_CTX_S ctx;
     memset(&ctx, 0, sizeof(TEST_VDEC_CTX_S));
 
-    ctx.u32InputMode = VIDEO_MODE_STREAM;
+    ctx.u32InputMode = VIDEO_MODE_FRAME;
     ctx.s32LoopCount = 1;
     ctx.u32CompressMode = COMPRESS_MODE_NONE;  // Suggest::COMPRESS_AFBC_16x16;
     ctx.u32FrameBufferCnt = 8;
@@ -678,9 +902,7 @@ int main(int argc, const char **argv) {
     ctx.u32ChNum = 1;
     ctx.bEnableColmv = RK_TRUE;
     ctx.s32OutputPixFmt = (RK_S32)RK_FMT_YUV420SP;
-    ctx.u32SrcWidth = 1920;
-    ctx.u32SrcHeight = 1080;
-    ctx.enCodecId = RK_VIDEO_ID_AVC;
+    ctx.s32VProcDevType = VIDEO_PROC_DEV_RGA;
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -702,11 +924,13 @@ int main(int argc, const char **argv) {
         OPT_INTEGER('c', "channel_count", &(ctx.u32ChNum),
                     "vdec channel count. default(1).", NULL, 0, 0),
         OPT_INTEGER('\0', "dec_mode", &(ctx.u32InputMode),
-                    "vdec decode mode. range(0:StreamMode, 1:FrameMode). default(0)", NULL, 0, 0),
+                    "vdec decode mode. range(0:StreamMode, 1:FrameMode, 2:FrameSliceMode, 3:SliceMode). default(1)", NULL, 0, 0),
         OPT_INTEGER('\0', "dec_buf_cnt", &(ctx.u32FrameBufferCnt),
                     "vdec decode output buffer count, default(8)", NULL, 0, 0),
         OPT_INTEGER('\0', "compress_mode", &(ctx.u32CompressMode),
-                    "vdec compress mode, default(0); 0: NONE, 1: AFBC_16X16", NULL, 0, 0),
+                    "vdec compress mode, default(0); 0: NONE, 1: AFBC_16X16, 2: RFBC_64X4", NULL, 0, 0),
+        OPT_INTEGER('\0', "video_format", &(ctx.u32VideoFormat),
+                    "vdec video format, default(0); 0: linear, 1: tile 64x16, 2: tile 16x8, 3: tile 4x4, 4: linear discrete", NULL, 0, 0),
         OPT_INTEGER('\0', "en_mbpool", &(ctx.bEnableMbPool),
                     "enable mb pool, default(0).", NULL, 0, 0),
         OPT_INTEGER('\0', "pixfmt", &(ctx.s32OutputPixFmt),
@@ -715,6 +939,10 @@ int main(int argc, const char **argv) {
                     "enable deinterlace, default(0);", NULL, 0, 0),
         OPT_INTEGER('\0', "en_colmv", &(ctx.bEnableColmv),
                     "enable colmv, default(1);", NULL, 0, 0),
+        OPT_INTEGER('\0', "lib", &(ctx.enLib),
+                    "using which decode lib, 0(default) 1(codec) 2(mpp), default(0);", NULL, 0, 0),
+        OPT_INTEGER('\0', "video_proc_dev_type", &(ctx.s32VProcDevType),
+                    "the device type of video process. default(1. 0 is GPU, 1 is RGA, 2 is ISP, 3 is VPSS)", NULL, 0, 0),
         OPT_END(),
     };
 
@@ -724,6 +952,9 @@ int main(int argc, const char **argv) {
                                  "\nuse --help for details.");
 
     argc = argparse_parse(&argparse, argc, argv);
+    if (ctx.enCodecId <= RK_VIDEO_ID_Unused) {
+        ctx.enCodecId = detect_codec_id_from_uri(ctx.srcFileUri);
+    }
     mpi_vdec_test_show_options(&ctx);
 
     if (check_options(&ctx)) {

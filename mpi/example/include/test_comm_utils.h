@@ -74,7 +74,9 @@ typedef enum _RKSocType {
     RK_SOC_UNKOWN = 0,
     RK_SOC_1126,
     RK_SOC_3568,
-    RK_SOC_3588
+    RK_SOC_3588,
+    RK_SOC_3572,
+    RK_SOC_3576
 } RKSocType;
 
 RK_U64 TEST_COMM_GetNowUs();

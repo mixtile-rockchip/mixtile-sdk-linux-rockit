@@ -110,13 +110,15 @@ typedef struct _rkMpiAvsCtx {
     RK_U32                u32GrpWidth;
     RK_U32                u32GrpHeight;
     RK_BOOL               bGetFinalLut;
+    const RK_CHAR        *jsonPath;
 } TEST_AVS_CTX_S;
 
 RK_U32 TEST_AVS_GetFileLen(const RK_CHAR* File);
 RK_S32 TEST_AVS_LoadFile(const RK_CHAR* File, RK_VOID* Addr, RK_U32 u32Size);
 
-RK_S32 TEST_AVS_Start(AVS_GRP AvsGrp, RK_U32 u32ChnNum,
+RK_S32 TEST_AVS_Start(AVS_GRP AvsGrp, RK_S32 s32PipeNum, RK_S32 s32ChnNum,
                         AVS_GRP_ATTR_S *pstAvsGrpAttr,
+                        AVS_PIPE_ATTR_S *pstAvsPipeAttr,
                         AVS_CHN_ATTR_S *pstAvsChnAttr);
 RK_S32 TEST_AVS_Stop(AVS_GRP AvsGrp, RK_U32 u32ChnNum);
 
@@ -151,7 +153,12 @@ RK_S32 TEST_AVS_UnitTest(TEST_AVS_CTX_S *pstCtx);
 
 RK_S32 TEST_AVS_InitAttr(TEST_AVS_CTX_S *pstCtx,
                        AVS_GRP_ATTR_S *pstAvsGrpAttr,
+                       AVS_PIPE_ATTR_S *pstAvsPipeAttr,
                        AVS_CHN_ATTR_S *pstAvsChnAttrs);
+
+RK_S32 TEST_AVS_InitAttr_Blend_Json(TEST_AVS_CTX_S *pstCtx,
+                                    AVS_GRP_ATTR_S *pstAvsGrpAttr,
+                                    AVS_CHN_ATTR_S *pstAvsChnAttrs);
 
 RK_S32 TEST_AVS_InitAttr_Blend_Lut(TEST_AVS_CTX_S *pstCtx,
                                     AVS_GRP_ATTR_S *pstAvsGrpAttr,
@@ -164,6 +171,11 @@ RK_S32 TEST_AVS_InitAttr_Blend_Calib(TEST_AVS_CTX_S *pstCtx,
 RK_S32 TEST_AVS_InitAttr_NoBlend(TEST_AVS_CTX_S *pstCtx,
                                 AVS_GRP_ATTR_S *pstAvsGrpAttr,
                                 AVS_CHN_ATTR_S *pstAvsChnAttrs);
+
+RK_S32 TEST_AVS_InitAttr_NoBlend_Ovl(TEST_AVS_CTX_S *pstCtx,
+                                AVS_GRP_ATTR_S  *pstAvsGrpAttr,
+                                AVS_PIPE_ATTR_S *pstAvsPipeAttr,
+                                AVS_CHN_ATTR_S  *pstAvsChnAttrs);
 
 RK_S32 TEST_AVS_MallocLutBuf(TEST_AVS_CTX_S *pstCtx, RK_VOID ***lutBufsVirAddr);
 RK_S32 TEST_AVS_FreeLutBuf(AVS_GRP_ATTR_S *pstAvsGrpAttr);

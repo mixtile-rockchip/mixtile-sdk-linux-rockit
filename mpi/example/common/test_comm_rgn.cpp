@@ -412,6 +412,63 @@ RK_S32 TEST_RGN_CreateBmp(RK_U32 u32Width, RK_U32 u32Height, PIXEL_FORMAT_E enBm
     return s32Ret;
 }
 
+RK_S32 TEST_RGN_GET_PIXFORMAT_INFO(PIXEL_FORMAT_E enPixelFmt, RK_U32 *pixeSize, RK_U32 *shiftValue) {
+    RK_U32 s32PixSize = 0, s32ShiftValue = 0;
+    switch (enPixelFmt) {
+        case RK_FMT_ARGB8888:
+        case RK_FMT_ABGR8888:
+        case RK_FMT_BGRA8888:
+        case RK_FMT_RGBA8888:
+            {
+                s32PixSize = 4;
+                s32ShiftValue = 0;
+            }
+            break;
+        case RK_FMT_ARGB1555:
+        case RK_FMT_BGRA5551:
+        case RK_FMT_RGBA5551:
+        case RK_FMT_ABGR1555:
+        case RK_FMT_ARGB4444:
+        case RK_FMT_BGRA4444:
+        case RK_FMT_RGBA4444:
+        case RK_FMT_ABGR4444:
+            {
+                s32PixSize = 2;
+                s32ShiftValue = 0;
+            }
+            break;
+        case RK_FMT_8BPP:
+            {
+                s32PixSize = 1;
+                s32ShiftValue = 0;
+            }
+            break;
+        case RK_FMT_2BPP:
+            {
+                s32PixSize = 1;
+                s32ShiftValue = 2;
+            }
+            break;
+        case RK_FMT_1BPP:
+            {
+                s32PixSize = 1;
+                s32ShiftValue = 3;
+            }
+            break;
+        default:
+            RK_LOGE("no support format:%d", enPixelFmt);
+            return RK_FAILURE;
+    }
+
+    if (pixeSize)
+        *pixeSize = s32PixSize;
+
+    if (shiftValue)
+        *shiftValue = s32ShiftValue;
+
+    return RK_SUCCESS;
+}
+
 #ifdef __cplusplus
 #if __cplusplus
 }

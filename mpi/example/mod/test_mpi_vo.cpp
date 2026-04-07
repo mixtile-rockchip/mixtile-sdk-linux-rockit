@@ -17,6 +17,7 @@
 
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 #include <string.h>
 #include <stdlib.h>
 #include <sys/prctl.h>
@@ -31,7 +32,6 @@
 
 #include "test_comm_argparse.h"
 #include "test_comm_utils.h"
-#include "test_comm_tmd.h"
 
 #define MAX_FRAME_QUEUE              8
 #define MAX_TIME_OUT_MS              20
@@ -87,9 +87,6 @@ typedef struct _rkParserCfg {
     RK_CODEC_ID_E enCodecId;
     RK_U32 u32SrcWidth;
     RK_U32 u32SrcHeight;
-    RK_U32 u32StreamIndex;
-    void  *pExtraData;
-    RK_U32 u32ExtraDataSize;
 } PARSER_CFG;
 
 typedef struct _rkBorderCfg {
@@ -128,6 +125,8 @@ typedef struct _rkBorderCfg {
 #define DISPLAY_TYPE_HDMI_1        5    /* HDMI1 */
 #define DISPLAY_TYPE_HDMI_HDM1     6    /* HDMI0 + HDMI1 */
 #define DISPLAY_TYPE_DP_DP1        7    /* DP->VGA +  DP->HDMI */
+
+#define HAVE_VDEC_MPI_API
 
 typedef struct _PixelFormatMap {
     RK_U32 index;
@@ -572,10 +571,10 @@ static RK_S32 mpi_vo_init_sample(const TEST_VO_CTX_S *ctx, RK_S32 primRows , RK_
     RK_U32 count = 0;
     RK_U32 u32DispBufLen;
     RK_U32 s32Ret;
-    RK_U32 u32DispWidth = ctx->u32DispWidth;
-    RK_U32 u32DispHeight = ctx->u32DispHeight;
-    RK_U32 u32ImageWidth = u32DispWidth;
-    RK_U32 u32ImageHeight = u32DispHeight;
+    RK_U32 u32DispWidth = ctx->u32Screen0DisplayWidth;
+    RK_U32 u32DispHeight = ctx->u32Screen0DisplayHeight;
+    RK_U32 u32ImageWidth = ctx->u32Screen0ImageWidth;
+    RK_U32 u32ImageHeight = ctx->u32Screen0ImageHeight;
 
     memset(&VoPubAttr, 0, sizeof(VO_PUB_ATTR_S));
     memset(&VoPubAttr1, 0, sizeof(VO_PUB_ATTR_S));
@@ -585,31 +584,35 @@ static RK_S32 mpi_vo_init_sample(const TEST_VO_CTX_S *ctx, RK_S32 primRows , RK_
     memset(&border, 0, sizeof(VO_BORDER_S));
 
     VoPubAttr.enIntfType = Sample_get_IntfType(ctx->enIntfType);
-    VoPubAttr.enIntfSync = VO_OUTPUT_1080P60;
+    for (i = 0; i < ARRAY_LENGTH(test_mode_table); i++) {
+        if (ctx->enIntfSync == test_mode_table[i].mode)
+            break;
+    }
+    VoPubAttr.enIntfSync = test_mode_table[i].enIntfSync;
 
-    s32Ret = RK_MPI_VO_SetPubAttr(RK356X_VO_DEV_HD0, &VoPubAttr);
+    s32Ret = RK_MPI_VO_BindLayer(ctx->stVoCfg.u32Screen0VoLayer, ctx->VoDev, VO_LAYER_MODE_VIDEO);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-    s32Ret = RK_MPI_VO_Enable(RK356X_VO_DEV_HD0);
+    s32Ret = RK_MPI_VO_SetPubAttr(ctx->VoDev, &VoPubAttr);
+    if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
+    }
+    s32Ret = RK_MPI_VO_Enable(ctx->VoDev);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
 
     if (ctx->bDoubleScreen) {
-        if (TEST_COMM_GetSocType() == RK_SOC_3588) {
-            VoPubAttr1.enIntfType = VO_INTF_DP;
-            VoPubAttr1.enIntfSync = VO_OUTPUT_1080P60;
-        } else {
-            VoPubAttr1.enIntfType = VO_INTF_EDP;
-            VoPubAttr1.enIntfSync = VO_OUTPUT_1024x768_60;
-        }
+        s32Ret = RK_MPI_VO_BindLayer(ctx->stVoCfg.u32Screen1VoLayer, ctx->VoDevSecond, VO_LAYER_MODE_GRAPHIC);
+        VoPubAttr1.enIntfType = Sample_get_IntfType(ctx->enIntfTypeSecond);
+        VoPubAttr1.enIntfSync = VO_OUTPUT_1080P60;
         VoPubAttr1.u32BgColor = 0x000000;
-        s32Ret = RK_MPI_VO_SetPubAttr(RK356X_VO_DEV_HD1, &VoPubAttr1);
+        s32Ret = RK_MPI_VO_SetPubAttr(ctx->VoDevSecond, &VoPubAttr1);
         if (s32Ret != RK_SUCCESS) {
             return s32Ret;
         }
-        s32Ret = RK_MPI_VO_Enable(RK356X_VO_DEV_HD1);
+        s32Ret = RK_MPI_VO_Enable(ctx->VoDevSecond);
         if (s32Ret != RK_SUCCESS) {
             return s32Ret;
         }
@@ -707,8 +710,8 @@ static RK_S32 mpi_vo_init_sample(const TEST_VO_CTX_S *ctx, RK_S32 primRows , RK_
     if (ctx->bDoubleScreen) {
         u32DispWidth = ctx->u32Screen1DisplayWidth;
         u32DispHeight = ctx->u32Screen1DisplayHeight;
-        u32ImageWidth = u32DispWidth;
-        u32ImageHeight = u32DispHeight;
+        u32ImageWidth = ctx->u32Screen1ImageWidth;
+        u32ImageHeight = ctx->u32Screen1ImageHeight;
         Sample_VO_GetDisplaySize(VoPubAttr1.enIntfSync, &u32DispWidth, &u32DispHeight);
         stLayerAttr.stDispRect.s32X = 0;
         stLayerAttr.stDispRect.s32Y = 0;
@@ -802,60 +805,240 @@ static RK_S32 mpi_vo_deinit_sample(const TEST_VO_CTX_S *ctx) {
         }
     }
 
-    s32Ret = RK_MPI_VO_Disable(RK356X_VO_DEV_HD0);
+    s32Ret = RK_MPI_VO_Disable(ctx->VoDev);
+    if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
+    }
+    s32Ret = RK_MPI_VO_UnBindLayer(ctx->stVoCfg.u32Screen0VoLayer, ctx->VoDev);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
     if (ctx->bDoubleScreen) {
-        s32Ret = RK_MPI_VO_Disable(RK356X_VO_DEV_HD1);
+        s32Ret = RK_MPI_VO_Disable(ctx->VoDevSecond);
         if (s32Ret != RK_SUCCESS) {
             return s32Ret;
         }
+        s32Ret = RK_MPI_VO_UnBindLayer(ctx->stVoCfg.u32Screen1VoLayer, ctx->VoDevSecond);
+        if (s32Ret != RK_SUCCESS) {
+            return s32Ret;
+        }
+    }
+    s32Ret = RK_MPI_VO_CloseFd();
+    if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
     }
 
     return s32Ret;
 }
 
+static unsigned h264_get_next_frame_size(int fd, unsigned char nal[5], int *eos) {
+    int frameType = 0;
+    int isNalu = 0;
+    int isFrame = 0;
+    unsigned size = 0;
+    off_t filesize;
 
-static RK_S32 open_config(TEST_VO_CTX_S *ctx) {
-    FILE *fp = RK_NULL;
-    RK_U32 u32Count = 0;
-    RK_U32 u32FileLen = 0;
-    RK_U32 u32Len = 0;
-    RK_S32 s32Ret = 0;
-    char *line = RK_NULL;
-    char *pBuffer = RK_NULL;
+    off_t pos = lseek(fd, 0, SEEK_CUR);
+    filesize = lseek(fd, 0, SEEK_END);
+    lseek(fd, pos, SEEK_SET);
 
-    if ((fp = fopen(ctx->cfgFileUri, "r")) == RK_NULL) {
-        RK_LOGE("Error! opening file");
+    while (1) {
+        nal[0] = nal[1];
+        nal[1] = nal[2];
+        nal[2] = nal[3];
+        nal[3] = nal[4];
+        if (read(fd, &nal[4], 1) != 1) {
+            *eos = (lseek(fd, 0, SEEK_CUR) == filesize) ? 1 : 0;
+            lseek(fd, pos, SEEK_SET);
+            return size;
+        }
+        size++;
+
+        if (isNalu) {
+            isNalu = 0;
+            frameType = nal[4] & 0x1F;
+            if (frameType == 5 || frameType == 1)
+                isFrame = 1;
+        }
+
+        if ((nal[0] != 0x00 && nal[1] == 0x00 && nal[2] == 0x00 && nal[3] == 0x01) ||
+            (nal[1] == 0x00 && nal[2] == 0x00 && nal[3] == 0x00 && nal[4] == 0x01)) {
+            if (isFrame) {
+                size = nal[3] == 0x01 ? size - 3 : size - 4;
+                *eos = (lseek(fd, 0, SEEK_CUR) == filesize) ? 1 : 0;
+                lseek(fd, pos, SEEK_SET);
+                return size;
+            } else {
+                isNalu = 1;
+            }
+        }
+    }
+}
+
+static unsigned h265_get_next_frame_size(int fd, unsigned char nal[5], int *eos) {
+    int frameType = 0;
+    int isNalu = 0;
+    int isFrame = 0;
+    unsigned size = 0;
+    off_t filesize;
+
+    off_t pos = lseek(fd, 0, SEEK_CUR);
+    filesize = lseek(fd, 0, SEEK_END);
+    lseek(fd, pos, SEEK_SET);
+
+    while (1) {
+        nal[0] = nal[1];
+        nal[1] = nal[2];
+        nal[2] = nal[3];
+        nal[3] = nal[4];
+        if (read(fd, &nal[4], 1) != 1) {
+            *eos = (lseek(fd, 0, SEEK_CUR) == filesize) ? 1 : 0;
+            lseek(fd, pos, SEEK_SET);
+            return size;
+        }
+        size++;
+
+        if (isNalu) {
+            if (!frameType) {
+                frameType = nal[4] << 8;
+                continue;
+            } else {
+                isNalu = 0;
+                frameType |= nal[4];
+            }
+            if (frameType == 0x2601 || frameType == 0x0201)
+                isFrame = 1;
+        }
+
+        if ((nal[0] != 0x00 && nal[1] == 0x00 && nal[2] == 0x00 && nal[3] == 0x01) ||
+            (nal[1] == 0x00 && nal[2] == 0x00 && nal[3] == 0x00 && nal[4] == 0x01)) {
+            if (isFrame) {
+                size = nal[3] == 0x01 ? size - 3 : size - 4;
+                *eos = (lseek(fd, 0, SEEK_CUR) == filesize) ? 1 : 0;
+                lseek(fd, pos, SEEK_SET);
+                return size;
+            } else {
+                frameType = 0;
+                isNalu = 1;
+            }
+        }
+    }
+}
+
+static int mjpeg_get_next_frame_size(int fd) {
+    off_t start_pos = lseek(fd, 0, SEEK_CUR);
+    if (start_pos < 0) {
+        RK_LOGE("lseek failed: %s", strerror(errno));
+        return -1;
+    }
+
+    RK_U8 prev = 0;
+    RK_U8 cur = 0;
+    ssize_t n = 0;
+    off_t soi_pos = -1;
+
+    while (1) {
+        n = read(fd, &cur, 1);
+        if (n != 1) {
+            lseek(fd, start_pos, SEEK_SET);
+            return -1;
+        }
+        if (prev == 0xFF && cur == 0xD8) {
+            soi_pos = lseek(fd, -2, SEEK_CUR);
+            break;
+        }
+        prev = cur;
+    }
+
+    if (soi_pos < 0) {
+        lseek(fd, start_pos, SEEK_SET);
+        return -1;
+    }
+
+    lseek(fd, soi_pos, SEEK_SET);
+    int length = 0;
+    prev = 0;
+    while (1) {
+        n = read(fd, &cur, 1);
+        if (n != 1) {
+            lseek(fd, soi_pos, SEEK_SET);
+            return length > 0 ? length : -1;
+        }
+        length++;
+        if (prev == 0xFF && cur == 0xD9) {
+            lseek(fd, soi_pos, SEEK_SET);
+            return length;
+        }
+        prev = cur;
+    }
+}
+
+static RK_S32 mpi_vdec_free(void *opaque) {
+    if (opaque)
+        free(opaque);
+    return 0;
+}
+
+static RK_S32 open_parser(TEST_VO_CTX_S *ctx, RK_U32 u32Ch) {
+    const char *src = ctx->stParserCfg.srcFileUri[u32Ch];
+    if (src == RK_NULL) {
         return RK_FAILURE;
     }
-    fseek(fp, 0L, SEEK_END);
-    u32FileLen = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
 
-    size_t sLen = 0;
-    size_t read = 0;
-    while (read = getline(&line, &sLen, fp) != -1) {
-        pBuffer = reinterpret_cast<char *>(malloc(strlen(line)));
-        RK_S32 len = strlen(line);
-        snprintf(pBuffer, strlen(line), "%s", line);
-        while (len) {
-            if (pBuffer[len] == '\r') {
-                memcpy(&(pBuffer[len]), &(pBuffer[len + 1]), strlen(line) - len);
-            }
-            len--;
-        }
-        ctx->stParserCfg.srcFileUri[u32Count] = pBuffer;
-
-        RK_LOGI("url %s", ctx->stParserCfg.srcFileUri[u32Count]);
-        u32Count++;
-
-        if (u32Count >= VDEC_MAX_CHN_NUM)
-            break;
+    if (strstr(src, ".hevc") || strstr(src, ".h265") || strstr(src, ".265")) {
+        ctx->stParserCfg.enCodecId = RK_VIDEO_ID_HEVC;
+    } else if (strstr(src, ".264") || strstr(src, ".h264") || strstr(src, ".avc")) {
+        ctx->stParserCfg.enCodecId = RK_VIDEO_ID_AVC;
+    } else if (strstr(src, ".mjpeg") || strstr(src, ".mjpg")) {
+        ctx->stParserCfg.enCodecId = RK_VIDEO_ID_MJPEG;
+    } else if (strstr(src, ".jpeg") || strstr(src, ".jpg")) {
+        ctx->stParserCfg.enCodecId = RK_VIDEO_ID_JPEG;
+    } else {
+        RK_LOGE("unsupported codec uri %s", src);
+        return RK_FAILURE;
     }
 
-    fclose(fp);
+    if (ctx->stParserCfg.u32SrcWidth == 0 || ctx->stParserCfg.u32SrcHeight == 0) {
+        ctx->stParserCfg.u32SrcWidth = ctx->u32ImgeWidth > 0 ? ctx->u32ImgeWidth : 1920;
+        ctx->stParserCfg.u32SrcHeight = ctx->u32ImageHeight > 0 ? ctx->u32ImageHeight : 1080;
+    }
+
+    RK_LOGI("input %s codec %d width %d height %d", src, ctx->stParserCfg.enCodecId,
+            ctx->stParserCfg.u32SrcWidth, ctx->stParserCfg.u32SrcHeight);
+    return RK_SUCCESS;
+}
+
+static RK_S32 open_config(TEST_VO_CTX_S *ctx) {
+    if (ctx->cfgFileUri == RK_NULL) {
+        RK_LOGE("cfgFileUri is NULL");
+        return RK_FAILURE;
+    }
+
+    // 获取文件名/路径字符串长度
+    size_t len = strlen(ctx->cfgFileUri);
+    if (len == 0) {
+        RK_LOGE("cfgFileUri is empty");
+        return RK_FAILURE;
+    }
+
+    // 为每个通道分配内存并拷贝字符串
+    for (RK_S32 i = 0; i < VDEC_MAX_CHN_NUM; i++) {
+        // 如果已有内存，先释放
+        if (ctx->stParserCfg.srcFileUri[i] != RK_NULL) {
+            free(ctx->stParserCfg.srcFileUri[i]);
+            ctx->stParserCfg.srcFileUri[i] = RK_NULL;
+        }
+        // 分配内存 (len + 1 给结尾的 '\0')
+        ctx->stParserCfg.srcFileUri[i] = (char*)malloc(len + 1);
+        if (ctx->stParserCfg.srcFileUri[i] == RK_NULL) {
+            RK_LOGE("malloc failed for index %u", i);
+            return RK_FAILURE;
+        }
+        // 拷贝字符串
+        strcpy(ctx->stParserCfg.srcFileUri[i], ctx->cfgFileUri);
+        RK_LOGI("url %s", ctx->stParserCfg.srcFileUri[i]);
+    }
+
     return RK_SUCCESS;
 }
 
@@ -905,6 +1088,7 @@ static RK_S32 destory_wbc(RK_U32 u32Ch) {
 }
 
 static RK_S32 create_vdec(TEST_VO_CTX_S *ctx, RK_U32 u32Ch) {
+#ifdef HAVE_VDEC_MPI_API
     RK_S32 s32Ret = RK_SUCCESS;
     VDEC_CHN_ATTR_S stAttr;
     VDEC_CHN_PARAM_S stVdecParam;
@@ -949,6 +1133,7 @@ static RK_S32 create_vdec(TEST_VO_CTX_S *ctx, RK_U32 u32Ch) {
     }
 
     RK_LOGI("create %d vdec success", u32Ch);
+#endif
     return RK_SUCCESS;
 }
 
@@ -956,16 +1141,22 @@ static RK_S32 screen_init(TEST_VO_CTX_S *ctx, RK_U32 u32VoLayer, RK_U32 u32Index
     RK_S32 s32Ret = RK_SUCCESS;
     MPP_CHN_S stVdecChn, stVoChn;
 
+    s32Ret = open_parser(ctx, u32Index);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("create %d ch parser failed!", u32Index);
+        return s32Ret;
+    }
+
     s32Ret = create_vdec(ctx, u32Index);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("create %d ch vdec failed!", u32Index);
-        return s32Ret;
+        goto __FAILED;
     }
 
     s32Ret = RK_MPI_VO_EnableChn(u32VoLayer, u32VoChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("create %d layer %d ch vo failed!", u32VoLayer, u32VoChn);
-        return s32Ret;
+        goto __FAILED;
     }
 
     RK_LOGD("create vo layer %d ch %d", u32VoLayer,  u32VoChn);
@@ -984,10 +1175,13 @@ static RK_S32 screen_init(TEST_VO_CTX_S *ctx, RK_U32 u32VoLayer, RK_U32 u32Index
     s32Ret = RK_MPI_SYS_Bind(&stVdecChn, &stVoChn);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vdec and vo bind error");
-        return s32Ret;
+        goto __FAILED;
     }
 
     return RK_SUCCESS;
+
+__FAILED:
+    return s32Ret;
 }
 
 static RK_S32 screen_deinit(TEST_VO_CTX_S *ctx, RK_U32 u32VoLayer, RK_U32 u32Index, RK_U32 u32VoChn) {
@@ -1007,7 +1201,7 @@ static RK_S32 screen_deinit(TEST_VO_CTX_S *ctx, RK_U32 u32VoLayer, RK_U32 u32Ind
         RK_LOGE("unbind vdec and vo bind error");
         return s32Ret;
     }
-
+    #ifdef HAVE_VDEC_MPI_API
     s32Ret = RK_MPI_VDEC_StopRecvStream(u32Index);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
@@ -1016,6 +1210,7 @@ static RK_S32 screen_deinit(TEST_VO_CTX_S *ctx, RK_U32 u32VoLayer, RK_U32 u32Ind
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
+    #endif
     s32Ret = RK_MPI_VO_DisableChn(u32VoLayer, u32VoChn);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
@@ -1041,7 +1236,7 @@ static RK_S32 wbc_process(TEST_VO_CTX_S *ctx) {
     if (ctx->bEnWbcToVO) {
         stDstChn.enModId   = RK_ID_VO;
 
-        if (ctx->stWbcCfg.stWbcSource.u32SourceId == RK356X_VO_DEV_HD1) {
+        if (ctx->stWbcCfg.stWbcSource.u32SourceId == ctx->VoDev) {
             s32Ret = RK_MPI_VO_EnableChn(ctx->stVoCfg.u32Screen0VoLayer, ctx->u32Screen0Chn);
             if (s32Ret != RK_SUCCESS) {
                 RK_LOGE("creat %d layer %d ch vo failed!",
@@ -1074,6 +1269,104 @@ static RK_S32 wbc_process(TEST_VO_CTX_S *ctx) {
     return RK_SUCCESS;
 }
 
+void* vdec_send_stream_thread(void *pArgs) {
+    prctl(PR_SET_NAME, "vdec_send");
+
+    TEST_VO_CTX_S *ctx = reinterpret_cast<TEST_VO_CTX_S *>(pArgs);
+    RK_S32 s32Ret = 0;
+    VDEC_STREAM_S stStream;
+    MB_BLK buffer = RK_NULL;
+    MB_EXT_CONFIG_S stMbExtConfig;
+    RK_U8 *data = RK_NULL;
+    unsigned char nal[5] = {0, 0, 0, 0, 0};
+    RK_S32 s32Size = 0;
+    RK_S32 frameSize = 0;
+    RK_S32 eos = 0;
+    int fd = -1;
+
+    RK_LOGD("%s in", __FUNCTION__);
+    memset(&stStream, 0, sizeof(VDEC_STREAM_S));
+    memset(&stMbExtConfig, 0, sizeof(MB_EXT_CONFIG_S));
+
+    fd = open(ctx->stParserCfg.srcFileUri[ctx->u32ChnIndex], O_RDONLY);
+    if (fd < 0) {
+        RK_LOGE("open file %s failed", ctx->stParserCfg.srcFileUri[ctx->u32ChnIndex]);
+        return RK_NULL;
+    }
+
+    while (!ctx->bThreadExit) {
+        eos = 0;
+        if (ctx->stParserCfg.enCodecId == RK_VIDEO_ID_AVC) {
+            frameSize = h264_get_next_frame_size(fd, nal, &eos);
+        } else if (ctx->stParserCfg.enCodecId == RK_VIDEO_ID_HEVC) {
+            frameSize = h265_get_next_frame_size(fd, nal, &eos);
+        } else if (ctx->stParserCfg.enCodecId == RK_VIDEO_ID_MJPEG ||
+                   ctx->stParserCfg.enCodecId == RK_VIDEO_ID_JPEG) {
+            frameSize = mjpeg_get_next_frame_size(fd);
+        } else {
+            RK_LOGE("unsupported codec id %d", ctx->stParserCfg.enCodecId);
+            break;
+        }
+
+        if (frameSize <= 0) {
+            if (ctx->loopCount > 0) {
+                break;
+            }
+            lseek(fd, 0, SEEK_SET);
+            continue;
+        }
+
+        data = reinterpret_cast<RK_U8 *>(malloc(frameSize));
+        if (data == RK_NULL) {
+            RK_LOGE("malloc failed, frameSize %d", frameSize);
+            break;
+        }
+        s32Size = read(fd, data, frameSize);
+        if (s32Size <= 0) {
+            free(data);
+            if (ctx->loopCount > 0) {
+                break;
+            }
+            lseek(fd, 0, SEEK_SET);
+            continue;
+        }
+
+        stMbExtConfig.pFreeCB = mpi_vdec_free;
+        stMbExtConfig.pOpaque = data;
+        stMbExtConfig.pu8VirAddr = data;
+        stMbExtConfig.u64Size = s32Size;
+        RK_MPI_SYS_CreateMB(&buffer, &stMbExtConfig);
+
+        stStream.u64PTS = 0;
+        stStream.pMbBlk = buffer;
+        stStream.u32Len = s32Size;
+        stStream.bEndOfStream = RK_FALSE;
+        stStream.bEndOfFrame = RK_FALSE;
+        stStream.bBypassMbBlk = RK_TRUE;
+
+__RETRY:
+#ifdef HAVE_VDEC_MPI_API
+        s32Ret = RK_MPI_VDEC_SendStream(ctx->u32ChnIndex, &stStream, MAX_TIME_OUT_MS);
+#endif
+        if (s32Ret != RK_SUCCESS) {
+            if (ctx->bThreadExit) {
+                RK_LOGE("failed to RK_MPI_VDEC_SendStream");
+                RK_MPI_MB_ReleaseMB(stStream.pMbBlk);
+                break;
+            }
+            usleep(10000llu);
+            goto __RETRY;
+        } else {
+            RK_MPI_MB_ReleaseMB(stStream.pMbBlk);
+        }
+    }
+
+    if (fd >= 0)
+        close(fd);
+
+    RK_LOGD("%s out\n", __FUNCTION__);
+    return RK_NULL;
+}
 
 RK_S32 unit_mpi_voplay_test(TEST_VO_CTX_S *ctx) {
     RK_U32  i, k;
@@ -1096,6 +1389,9 @@ RK_S32 unit_mpi_voplay_test(TEST_VO_CTX_S *ctx) {
     RK_U32 u32VdecGetThreadNum = 0;
     RK_U32 u32Ch = 0;
 
+    memset(vdecSendThread, 0, sizeof(vdecSendThread));
+    memset(vdecGetThread, 0, sizeof(vdecGetThread));
+
     if (open_config(ctx) < 0) {
         RK_LOGE("parser cfg failed!");
         return RK_FAILURE;
@@ -1115,19 +1411,25 @@ RK_S32 unit_mpi_voplay_test(TEST_VO_CTX_S *ctx) {
         }
 
         ctx->u32ChnIndex = i;
-
-
+        memcpy(&(mpiVdecCtx[i]), ctx, sizeof(TEST_VO_CTX_S));
+        pthread_create(&vdecSendThread[u32VdecSendThreadNum], 0,
+                       vdec_send_stream_thread, reinterpret_cast<void *>(&mpiVdecCtx[i]));
+        u32VdecSendThreadNum++;
     }
 
-    for (i = ctx->u32Screen0Chn; i < u32MaxCh; i++) {
-        s32Ret = screen_init(ctx, ctx->stVoCfg.u32Screen1VoLayer, i, i - ctx->u32Screen0Chn);
-        if (s32Ret != RK_SUCCESS) {
-            RK_LOGE("vpss screen_init failed!", i);
-            continue;
+    if (ctx->bDoubleScreen) {
+        for (i = ctx->u32Screen0Chn; i < u32MaxCh; i++) {
+            s32Ret = screen_init(ctx, ctx->stVoCfg.u32Screen1VoLayer, i, i - ctx->u32Screen0Chn);
+            if (s32Ret != RK_SUCCESS) {
+                RK_LOGE("vpss screen_init failed!", i);
+                continue;
+            }
+            ctx->u32ChnIndex = i;
+            memcpy(&(mpiVdecCtx[i]), ctx, sizeof(TEST_VO_CTX_S));
+            pthread_create(&vdecSendThread[u32VdecSendThreadNum], 0,
+                        vdec_send_stream_thread, reinterpret_cast<void *>(&mpiVdecCtx[i]));
+            u32VdecSendThreadNum++;
         }
-        ctx->u32ChnIndex = i;
-
-
     }
 
     pthread_create(&voThread, 0, vochn_test_thread_func, reinterpret_cast<void *>(ctx));
@@ -1141,7 +1443,11 @@ RK_S32 unit_mpi_voplay_test(TEST_VO_CTX_S *ctx) {
         }
     }
 
+    u32VdecSendThreadNum = 0;
     for (i = 0; i< ctx->u32Screen0Chn; i++) {
+        if (vdecSendThread[u32VdecSendThreadNum])
+            pthread_join(vdecSendThread[u32VdecSendThreadNum], RK_NULL);
+        u32VdecSendThreadNum++;
 
         s32Ret = screen_deinit(ctx, ctx->stVoCfg.u32Screen0VoLayer, i, i);
         if (s32Ret != RK_SUCCESS) {
@@ -1150,12 +1456,17 @@ RK_S32 unit_mpi_voplay_test(TEST_VO_CTX_S *ctx) {
         }
     }
 
-    for (i = ctx->u32Screen0Chn; i < u32MaxCh; i++) {
+    if (ctx->bDoubleScreen) {
+        for (i = ctx->u32Screen0Chn; i < u32MaxCh; i++) {
+            if (vdecSendThread[u32VdecSendThreadNum])
+                pthread_join(vdecSendThread[u32VdecSendThreadNum], RK_NULL);
+            u32VdecSendThreadNum++;
 
-        s32Ret = screen_deinit(ctx, ctx->stVoCfg.u32Screen1VoLayer, i, i - ctx->u32Screen0Chn);
-        if (s32Ret != RK_SUCCESS) {
-            RK_LOGE("screen deinit failed! vplay %d chn %d", ctx->stVoCfg.u32Screen0VoLayer, i);
-            continue;
+            s32Ret = screen_deinit(ctx, ctx->stVoCfg.u32Screen1VoLayer, i, i - ctx->u32Screen0Chn);
+            if (s32Ret != RK_SUCCESS) {
+                RK_LOGE("screen deinit failed! vplay %d chn %d", ctx->stVoCfg.u32Screen0VoLayer, i);
+                continue;
+            }
         }
     }
 
@@ -1304,6 +1615,7 @@ static RK_S32 Sample_VO_MultiGFXLayer_Start(VO_LAYER VoLayer, RK_U32 u32Layers) 
         return RK_FAILURE;
     }
 
+    memset(&stChnAttr, 0, sizeof(VO_CHN_ATTR_S));
     for (i = 0; i < u32Layers; i++) {
         stChnAttr.stRect.s32X = 0;
         stChnAttr.stRect.s32Y = 0;
@@ -1372,6 +1684,7 @@ static RK_S32 Sample_VO_MultiWindowns_Start(TEST_VO_CTX_S *ctx) {
     u32WinWidth = stLayerAttr.stDispRect.u32Width / u32Column;
     u32WinHeight = stLayerAttr.stDispRect.u32Height / u32Row;
 
+    memset(&stChnAttr, 0, sizeof(VO_CHN_ATTR_S));
     for (i = 0; i <ctx->u32Windows; i++) {
         u32X = i % u32Column;
         u32Y = i / u32Column;
@@ -1580,26 +1893,26 @@ static RK_S32 Sample_VO_CreateGFXData(RK_U32 u32Width, RK_U32 u32Height, RK_U32 
     RK_MPI_VO_GetFrameInfo(*pMblk, &stFrameInfo);
     if (foramt == RK_FMT_RGB888) {
         if (u32Width == 1920 && u32Height == 1080 && value == 0)
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_1080P_RGB_0.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_1080P_RGB_0.yuv");
         else if (u32Width == 1920 && u32Height == 1080 && value == 1 )
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_1080P_RGB_1.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_1080P_RGB_1.yuv");
         else if (u32Width == 1024 && u32Height == 768 && value == 0 )
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_768P_RGB_0.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_768P_RGB_0.yuv");
         else if (u32Width == 1024 && u32Height == 768 && value == 1)
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_768P_RGB_1.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_768P_RGB_1.yuv");
         else
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_480P_RGB.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_480P_RGB.yuv");
     } else if (foramt == RK_FMT_RGBA8888) {
         if (u32Width == 1920 && u32Height == 1080 && value == 0 )
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_1080P_RGBA.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_1080P_RGBA.yuv");
         else if (u32Width == 1920 && u32Height == 1080 && value == 1 )
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_1080P2_RGBA.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_1080P2_RGBA.yuv");
         else if (u32Width == 1024 && u32Height == 768)
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_768P_RGBA.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_768P_RGBA.yuv");
         else if (u32Width == 128 && u32Height == 128 && value == 0)
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_128P_RGBA.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_128P_RGBA.yuv");
         else
-            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/res/res_480P_RGBA.yuv");
+            Sample_VO_GetPictureData(&stFrameInfo, "/userdata/test/vo/res_480P_RGBA.yuv");
     } else {
         Sample_VO_DrawUI(&stFrameInfo, foramt, value);
     }
@@ -1691,6 +2004,7 @@ static RK_VOID * Sample_VO_SendPicture_Mosaic(RK_VOID *pArg) {
     RK_MPI_VO_DestroyGraphicsFrameBuffer(pMblk_1080P2);
     RK_MPI_VO_DestroyGraphicsFrameBuffer(pMblk_480P);
     RK_MPI_VO_DestroyGraphicsFrameBuffer(pMblk_768P);
+    RK_MPI_VO_DestroyGraphicsFrameBuffer(pMblk_WATER_MAKER);
     RK_MPI_VO_DestroyGraphicsFrameBuffer(pMblk_G0);
     RK_MPI_VO_DestroyGraphicsFrameBuffer(pMblk_G1);
 
@@ -1713,7 +2027,7 @@ static void Sample_VO_GetVsyncEvent(RK_VOID *pPrivateData, VO_CB_INFO_S* info) {
     RK_U32 *pSyncType = (RK_U32 *) pPrivateData;
 
     if (info != NULL)
-        Sample_Print("[%s] timestamp: %d %d\n", __func__, info->u32Sec, info->u32Usec);
+        Sample_Print("[%s] ID %d, timestamp: %d %d\n", __func__, info->u32Id, info->u32Sec, info->u32Usec);
 }
 
 static void Sample_VO_GetStatus(RK_VOID *pPrivateData) {
@@ -1863,15 +2177,16 @@ static RK_S32 Sample_VO_Demo_Video_Mosaic(TEST_VO_CTX_S *ctx) {
     stVoPubAttr.u32BgColor = 0x000000;
     Sample_VO_StartDev(VoDev, &stVoPubAttr);
     Sample_VO_RegHpdCallback(VO_INTF_HDMI, 0);
-    Sample_VO_RegVsyncCallback(0);
-
+    Sample_VO_RegVsyncCallback(VoDev);
+    memset(&stLayerAttr, 0, sizeof(VO_VIDEO_LAYER_ATTR_S));
     /* Enable Layer */
     stLayerAttr.enPixFormat      = video_format;
     stLayerAttr.enCompressMode   = COMPRESS_AFBC_16x16;
     stLayerAttr.stDispRect.s32X  = 0;
     stLayerAttr.stDispRect.s32Y  = 0;
-    Sample_VO_GetDisplaySize(stVoPubAttr.enIntfSync, &u32DispWidth, &u32DispHeight);
-
+    //Sample_VO_GetDisplaySize(stVoPubAttr.enIntfSync, &u32DispWidth, &u32DispHeight);
+    u32DispWidth = ctx->u32DispWidth;
+    u32DispHeight = ctx->u32DispHeight;
     u32ImageWidth  = u32DispWidth;
     u32ImageHeight = u32DispHeight;
     stLayerAttr.stDispRect.u32Width   = u32DispWidth;
@@ -1898,6 +2213,7 @@ static RK_S32 Sample_VO_Demo_Video_Mosaic(TEST_VO_CTX_S *ctx) {
         stVoPubAttrSecond.u32BgColor = 0x000000;
         if (ctx->VoDevSecond!= ctx->VoDev) {
            Sample_VO_StartDev(VoDevSecond, &stVoPubAttrSecond);
+           Sample_VO_RegVsyncCallback(VoDevSecond);
         }
         /* Enable Layer */
         stLayerAttrSecond.enPixFormat     = video_format;
@@ -1947,6 +2263,7 @@ static RK_S32 Sample_VO_Demo_Video_Mosaic(TEST_VO_CTX_S *ctx) {
             Sample_VO_MultiWindowns_Stop(VoLayerSecond, u32Windows);
          }
         Sample_VO_StopLayer(VoLayerSecond);
+        Sample_VO_UnRegVsyncCallback(VoDevSecond);
         Sample_VO_StopDev(VoDevSecond);
         RK_MPI_VO_UnBindLayer(VoLayerSecond, VoDevSecond);
     }
@@ -2219,7 +2536,7 @@ static RK_S32 Sample_VO_Demo_Alpha(TEST_VO_CTX_S *ctx) {
         }
     }
     /* Bind Layer */
-    VoDev == RK356X_VO_DEV_HD0;
+    VoDev = RK356X_VO_DEV_HD0;
     VoGfxLayer = VO_LAYER_ESMART0;
     VoVideoLayer = VO_LAYER_CLUSTER0;
     RK_MPI_VO_BindLayer(VoGfxLayer, VoDev, VO_LAYER_MODE_GRAPHIC);
@@ -2696,7 +3013,7 @@ void init_cfg(TEST_VO_CTX_S *ctx) {
     ctx->stVoCfg.u32Screen1Rows = 3;
 
     ctx->stVdecCfg.u32FrameBufferCnt = MAX_FRAME_QUEUE;
-    ctx->stVdecCfg.enCompressMode = COMPRESS_AFBC_16x16;
+    ctx->stVdecCfg.enCompressMode = COMPRESS_MODE_NONE;
     ctx->stVdecCfg.bTemporalMvpEnable = RK_TRUE;
 
     ctx->stWbcCfg.stWbcSource.enSourceType = VO_WBC_SOURCE_VIDEO;
@@ -2752,9 +3069,9 @@ int main(int argc, const char **argv) {
         OPT_INTEGER('w', "Windows", &(ctx.u32Windows),
                      "windows num. e.g [1-64] default(4),max is 63.", NULL, 0, 0),
         OPT_INTEGER('\0', "ConnectorType", &(ctx.enIntfType),
-                     "Connctor Type. e.g.(0: HDMI0 1: EDP 3: DP 4: DP_1 5:HDMI1). <required>", NULL, 0, 0),
+                     "Connctor Type. e.g.(0: HDMI0 1: EDP 2: MIPI 3: DP 4: DP_1 5:HDMI1). <required>", NULL, 0, 0),
         OPT_INTEGER('\0', "ConnectorType2", &(ctx.enIntfTypeSecond),
-                     "Connctor Type2. e.g.(0: HDMI0 1: EDP 3: DP 4: DP_1 5:HDMI1). <required>", NULL, 0, 0),
+                     "Connctor Type2. e.g.(0: HDMI0 1: EDP 2: MIPI 3: DP 4: DP_1 5:HDMI1). <required>", NULL, 0, 0),
         OPT_INTEGER('\0', "layer_mode", &(ctx.VoLayerMode),
                      "Layer type. e.g.(0: CURSOR 1: UI 2: Video). <required>", NULL, 0, 0),
         OPT_INTEGER('\0', "display_mode", &(ctx.enIntfSync),
@@ -2888,6 +3205,8 @@ int main(int argc, const char **argv) {
     } else if (ctx.ui) {
         Sample_VO_Demo_UI(&ctx);
     } else if (ctx.bVoPlay) {
+        ctx.stVoCfg.u32Screen0VoLayer = ctx.VoLayer;
+        ctx.stVoCfg.u32Screen1VoLayer = ctx.VoLayerSecond;
         if (ctx.loopCount > 0) {
             RK_S32 loopCnt = ctx.loopCount;
             while (loopCnt > 0) {

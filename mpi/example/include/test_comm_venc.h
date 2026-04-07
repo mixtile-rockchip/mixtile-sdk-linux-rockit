@@ -33,12 +33,14 @@ typedef struct _COMMON_TEST_VENC_CTX_S {
     RK_U32 u32Height;
     RK_U32 u32StreamBufCnt;
     RK_S32 s32RecvPicNum;
+    RK_S32 s32SendFrameRate;
     RK_CODEC_ID_E enType;
     RK_U32 u32ReadPicNum;  // for performance test, read one picture to test.
     PIXEL_FORMAT_E enPixFmt;
     VENC_RC_ATTR_S stRcAttr;
     const char *pSrcFramePath;
     const char *pSaveStreamPath;
+    const char *pSaveJpegPath;
     TEST_MPI_SOURCE_E enVencSource;
 } COMMON_TEST_VENC_CTX_S;
 

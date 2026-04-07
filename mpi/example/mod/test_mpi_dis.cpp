@@ -21,11 +21,15 @@
 #include <pthread.h>
 #include <signal.h>
 #include <fcntl.h>
+#ifndef HAVE_C_COMPILER
 #include <sys/poll.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
+#else
+#include "rk_osal.h"
+#endif
 
 #include "rk_defines.h"
 #include "rk_debug.h"
@@ -530,13 +534,20 @@ static RK_S32 destroy_vo(VO_CFG_S *ctx) {
     s32Ret = RK_MPI_VO_UnBindLayer(VoLayer, VoDev);
     if (s32Ret != RK_SUCCESS) {
         RK_LOGE("vo [%d, %d, %d] RK_MPI_VO_UnBindLayer failed: %#x!",
-                VoDev, VoLayer, VoChn, s32Ret);
+                VoDev, VoLayer, VoChn);
         return s32Ret;
     }
     RK_LOGV("vo [%d, %d, %d] RK_MPI_VO_UnBindLayer already.",
             VoDev, VoLayer, VoChn);
 
-    RK_MPI_VO_CloseFd();
+    s32Ret = RK_MPI_VO_CloseFd();
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("vo [%d, %d, %d] RK_MPI_VO_CloseFd failed: %#x!",
+                VoDev, VoLayer, VoChn);
+        return s32Ret;
+    }
+    RK_LOGV("vo [%d, %d, %d] RK_MPI_VO_CloseFd already.",
+            VoDev, VoLayer, VoChn);
 
     return s32Ret;
 }

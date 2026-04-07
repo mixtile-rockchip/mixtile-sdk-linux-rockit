@@ -39,12 +39,13 @@
 #include "test_comm_rgn.h"
 #include "test_comm_venc.h"
 #include "test_comm_vpss.h"
+#include "test_comm_vi.h"
 #include "test_comm_imgproc.h"
 
 /* PixFormat: big-edian:BGRA8888 => A:bit31~bit24 R:bit23~bit16 G:bit15~bit8 B:bit7~bit0 */
 const RK_U32 u32BGRA8888ColorTblUser[RGN_CLUT_NUM] = {
     // transparency/gray/red/earthy yellow /blue
-    0x00ffffff, 0xff5e6060, 0xffe9491e, 0xfff4bc1f, 0xff1ca2dd, 0xff87bd43,
+    0xffffffff, 0xff000000, 0xffff0000, 0xff00ff00, 0xff0000ff, 0xff87bd43,
     0xffff1f1f, 0xff0000af, 0xff0000d7, 0xff0000ff, 0xff005f00, 0xff005f5f,
     0xff005f87, 0xff005faf, 0xff005fd7, 0xff005fff, 0xff008000, 0xff008080,
     0xff008700, 0xff00875f, 0xff008787, 0xff0087af, 0xff0087d7, 0xff0087ff,
@@ -94,19 +95,45 @@ typedef struct _rkTestRGNCtx {
     const char *srcFileBmpName;
     const char *srcFileOsdName;
     const char *dstSaveFileName;
+    const char *saveJpegPath;
     RK_S32      s32Operation;
     RK_S32      s32LoopCount;
     RK_S32      s32RgnCount;
+    RK_S32      s32BitmapCount;
+    RK_S32      s32CanvasCount;
     RECT_S      stRegion;
     RK_U32      u32RawWidth;
     RK_U32      u32RawHeight;
     RK_U32      u32RawFormat;
     RK_U32      u32BmpFormat;
     RK_BOOL     bRgnQp;
+    RK_BOOL     bAbsQp;
+    RK_S32      s32Qp;
     RK_U32      u32ClutNum;
+    RK_U32      u32CanvasNum;
     pthread_t   vencSendFrameTid;
     pthread_t   vencGetStreamTid;
     RK_U32      u32AttachMod;
+    RK_U32      u32VpssChnNum;
+    RK_BOOL     bIfAttachVpssGrp;
+    RK_U32      u32Codec;
+    RK_U32      u32BgAlpha;
+    RK_U32      u32FgAlpha;
+    RK_U32      u32ColorLUT0;
+    RK_U32      u32ColorLUT1;
+    RK_BOOL     bRgnInv;
+    RK_U32      u32InvWidth;
+    RK_U32      u32InvHeight;
+    RK_U32      u32LumThresh;
+    RK_U32      u32Rgntime;
+    RK_BOOL     bCreateRgn;
+    RK_BOOL     bResetRgn;
+    RK_BOOL     bDettach;
+    RK_BOOL     bCrossProc;
+    RK_BOOL     bDrawRect;
+    RK_BOOL     bSaveOsd;
+    RECT_S      rect;
+    RK_U32      u32Pixel;
     RK_U32      u32CoverType;
     RK_U32      u32MosaicBlkType;
     RK_U32      u32DeviceType;
@@ -115,6 +142,7 @@ typedef struct _rkTestRGNCtx {
     RK_U32      vo_rotation;
     RK_U32      vo_dev;
     RK_U32      vo_layer;
+    RK_U32      u32Color;
 } TEST_RGN_CTX_S;
 
 typedef struct stFormatMap {
@@ -135,6 +163,9 @@ static FormatMap format_map[] = {
     {9, RK_FMT_ABGR1555},
     {10, RK_FMT_RGBA5551},
     {11, RK_FMT_BGRA5551},
+    {12, RK_FMT_8BPP},
+    {13, RK_FMT_2BPP},
+    {14, RK_FMT_1BPP},
 };
 
 static PIXEL_FORMAT_E format_to_enPixelFmt(int format) {
@@ -145,6 +176,71 @@ static PIXEL_FORMAT_E format_to_enPixelFmt(int format) {
     }
 
     return RK_FMT_BUTT;
+}
+
+static RK_U8 rgn_color_lut_1_right_value[4] = {0x03, 0xf, 0x3f, 0xff};
+static RK_U8 rgn_color_lut_1_left_value[4] = {0xc0, 0xf0, 0xfc, 0xff};
+
+RK_S32 draw_rect_2bpp_1bpp(RK_U8 *buffer, RK_U32 width, RK_U32 height, int rgn_x, int rgn_y, int rgn_w,
+                      int rgn_h, int line_pixel, RK_S32 shiftValue, RK_S32 format) {
+    int i;
+    RK_U8 *ptr = buffer;
+    RK_U8 value = 0xff;
+    RK_S32 mapIdx = 0;
+    if (format == 13) { /* 2bpp */
+        mapIdx = 3;
+    } else if (format == 14){
+        mapIdx = 1; /* 1bpp */
+    }
+
+    if (line_pixel > 4) {
+        printf("line_pixel(%d) > 4, not support\n", line_pixel);
+        return -1;
+    }
+
+    RK_LOGI("YUV %dx%d, rgn (%d,%d,%d,%d), line pixel %d\n", width, height, rgn_x, rgn_y, rgn_w,
+    rgn_h, line_pixel);
+    //draw top line
+    ptr += (width * rgn_y + rgn_x) >> shiftValue;
+    for (i = 0; i < line_pixel; i++) {
+        memset(ptr, value, (rgn_w + 3) >> shiftValue);
+        ptr += width >> shiftValue;
+    }
+    // draw letft/right line
+    for (i = 0; i < (rgn_h - line_pixel * 2); i++) {
+        *ptr = rgn_color_lut_1_left_value[mapIdx];
+        *(ptr + ((rgn_w - line_pixel) >> shiftValue)) = rgn_color_lut_1_right_value[mapIdx];
+        ptr += width >> shiftValue;
+    }
+    // draw bottom line
+    for (i = 0; i < line_pixel; i++) {
+        memset(ptr, value, (rgn_w + 3) >> shiftValue);
+        ptr += width >> shiftValue;
+    }
+    return 0;
+}
+
+typedef struct stColorMap {
+    RK_U32  u32Color;
+    int  index; //where the color is in the palette; u32BGRA8888ColorTblUser[RGN_CLUT_NUM];
+} ColorMap;
+
+static ColorMap color_map[] = {
+    {0,  0x0},
+    {1,  0x1},
+    {2,  0x2},
+    {3,  0x3},
+    {4,  0x4},
+};
+
+static int color_to_index(RK_U32  u32Color) {
+    for (int i = 0; i < RK_ARRAY_ELEMS(color_map); i++) {
+        if (color_map[i].u32Color == u32Color) {
+            return color_map[i].index;
+        }
+    }
+
+    return 0x0;
 }
 
 RK_S32 load_file_osdmem (const RK_CHAR *filename, RK_U8 *pu8Virt, RK_U32 u32Width, RK_U32 u32Height, RK_U32  pixel_size, RK_U32 shift_value) {
@@ -169,38 +265,10 @@ RK_S32 TEST_RGN_LOAD_MEM(const RK_CHAR *filename, BITMAP_S *pstBitmap, TEST_RGN_
     RK_S32  s32Ret = RK_SUCCESS;
     RK_U32  pixel_size, shift_value;
 
-    switch (format_to_enPixelFmt(pstRgnCtx->u32BmpFormat)) {
-      case RK_FMT_ARGB8888:
-      case RK_FMT_ABGR8888:
-      case RK_FMT_BGRA8888:
-      case RK_FMT_RGBA8888:
-      {
-        pixel_size = 4;
-		shift_value = 0;
-      }
-      break;
-      case RK_FMT_ARGB1555:
-      case RK_FMT_BGRA5551:
-      case RK_FMT_RGBA5551:
-      case RK_FMT_ABGR1555:
-      case RK_FMT_ARGB4444:
-      case RK_FMT_BGRA4444:
-      case RK_FMT_RGBA4444:
-      case RK_FMT_ABGR4444:
-      {
-        pixel_size = 2;
-		shift_value = 0;
-      }
-      break;
-      case RK_FMT_2BPP:
-      {
-        pixel_size = 1;
-        shift_value = 2;
-      }
-      break;
-      default:
-      RK_LOGE("no support style");
-        return RK_FAILURE;
+    s32Ret = TEST_RGN_GET_PIXFORMAT_INFO(format_to_enPixelFmt(pstRgnCtx->u32BmpFormat), &pixel_size, &shift_value);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("get pixformat:%d info fail", format_to_enPixelFmt(pstRgnCtx->u32BmpFormat));
+        return s32Ret;
     }
 
     pstBitmap->pData = malloc(pstRgnCtx->stRegion.u32Width * pstRgnCtx->stRegion.u32Height * pixel_size >> shift_value);
@@ -232,178 +300,274 @@ RK_S32 test_rgn_overlay_process(TEST_RGN_CTX_S *pstRgnCtx, MPP_CHN_S *pstMppChn)
     RGN_CHN_ATTR_S  stRgnChnAttr;
     VENC_ATTR_S     stVencAttr;
     RK_BOOL         bShow;
+    RK_S64          s64ShowBmpStart;
+    RK_S64          s64ShowBmpEnd;
+    memset(&stBitmap, 0, sizeof(BITMAP_S));
 
-    /****************************************
-     step 1: create overlay regions
-    ****************************************/
-    for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
-        stRgnAttr.enType = (RGN_TYPE_E)pstRgnCtx->s32Operation;
-        stRgnAttr.unAttr.stOverlay.enPixelFmt = format_to_enPixelFmt(pstRgnCtx->u32BmpFormat);
-        stRgnAttr.unAttr.stOverlay.stSize.u32Width  = pstRgnCtx->stRegion.u32Width;
-        stRgnAttr.unAttr.stOverlay.stSize.u32Height = pstRgnCtx->stRegion.u32Height;
-        stRgnAttr.unAttr.stOverlay.u32ClutNum = pstRgnCtx->u32ClutNum;
-        if (pstRgnCtx->u32ClutNum)
-            memcpy(stRgnAttr.unAttr.stOverlay.u32Clut, u32BGRA8888ColorTblUser, sizeof(u32BGRA8888ColorTblUser));
+    if (pstRgnCtx->bCreateRgn) {
+        /****************************************
+         step 1: create overlay regions
+        ****************************************/
+        for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
+            memset(&stRgnAttr, 0, sizeof(RGN_ATTR_S));
+            stRgnAttr.enType = (RGN_TYPE_E)pstRgnCtx->s32Operation;
+            stRgnAttr.unAttr.stOverlay.enPixelFmt = format_to_enPixelFmt(pstRgnCtx->u32BmpFormat);
+            stRgnAttr.unAttr.stOverlay.stSize.u32Width  = pstRgnCtx->stRegion.u32Width;
+            stRgnAttr.unAttr.stOverlay.stSize.u32Height = pstRgnCtx->stRegion.u32Height;
+            stRgnAttr.unAttr.stOverlay.u32ClutNum = pstRgnCtx->u32ClutNum;
+            stRgnAttr.unAttr.stOverlay.u32CanvasNum = pstRgnCtx->u32CanvasNum;
+            if (pstRgnCtx->u32ClutNum)
+                memcpy(stRgnAttr.unAttr.stOverlay.u32Clut, u32BGRA8888ColorTblUser, sizeof(u32BGRA8888ColorTblUser));
 
-        if (stRgnAttr.enType == OVERLAY_EX_RGN)
-            stRgnAttr.unAttr.stOverlay.enVProcDev = (VIDEO_PROC_DEV_TYPE_E)pstRgnCtx->u32DeviceType;
+            if (stRgnAttr.enType == OVERLAY_EX_RGN)
+                stRgnAttr.unAttr.stOverlay.enVProcDev = (VIDEO_PROC_DEV_TYPE_E)pstRgnCtx->u32DeviceType;
 
-        RgnHandle = i;
+            RgnHandle = i;
 
-        s32Ret = RK_MPI_RGN_Create(RgnHandle, &stRgnAttr);
-        if (RK_SUCCESS != s32Ret) {
-            RK_LOGE("RK_MPI_RGN_Create (%d) failed with %#x!", RgnHandle, s32Ret);
-            RK_MPI_RGN_Destroy(RgnHandle);
-            return RK_FAILURE;
-        }
-        RK_LOGI("The handle: %d, create success!", RgnHandle);
-    }
+            s32Ret = RK_MPI_RGN_Create(RgnHandle, &stRgnAttr);
+            if (RK_SUCCESS != s32Ret) {
+                RK_LOGE("RK_MPI_RGN_Create (%d) failed with %#x!", RgnHandle, s32Ret);
+                RK_MPI_RGN_Destroy(RgnHandle);
+                return RK_FAILURE;
+            }
+            RK_LOGI("The handle: %d, create success!", RgnHandle);
 
-    /*********************************************
-     step 2: display overlay regions to groups
-    *********************************************/
-    for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
-        RgnHandle = i;
+            if (pstRgnCtx->bResetRgn) {
+                s32Ret = RK_MPI_RGN_GetAttr(RgnHandle, &stRgnAttr);
+                if (RK_SUCCESS != s32Ret) {
+                    RK_LOGE("RK_MPI_RGN_GetAttr (%d) failed with %#x!", RgnHandle, s32Ret);
+                    return RK_FAILURE;
+                }
 
-        memset(&stRgnChnAttr, 0, sizeof(stRgnChnAttr));
-        stRgnChnAttr.bShow = RK_TRUE;
-        stRgnChnAttr.enType = (RGN_TYPE_E)pstRgnCtx->s32Operation;
-        stRgnChnAttr.unChnAttr.stOverlayChn.stPoint.s32X = pstRgnCtx->stRegion.s32X + 48 * i;
-        stRgnChnAttr.unChnAttr.stOverlayChn.stPoint.s32Y = pstRgnCtx->stRegion.s32Y + 48 * i;
-        stRgnChnAttr.unChnAttr.stOverlayChn.u32BgAlpha = 0;
-        stRgnChnAttr.unChnAttr.stOverlayChn.u32FgAlpha = 255;
-        stRgnChnAttr.unChnAttr.stOverlayChn.u32Layer = i;
-        stRgnChnAttr.unChnAttr.stOverlayChn.stQpInfo.bEnable = pstRgnCtx->bRgnQp;
-        stRgnChnAttr.unChnAttr.stOverlayChn.stQpInfo.bForceIntra = RK_TRUE;
-        stRgnChnAttr.unChnAttr.stOverlayChn.stQpInfo.bAbsQp = RK_FALSE;
-        stRgnChnAttr.unChnAttr.stOverlayChn.stQpInfo.s32Qp = -10 * (i + 1);
-        s32Ret = RK_MPI_RGN_AttachToChn(RgnHandle, pstMppChn, &stRgnChnAttr);
-        if (RK_SUCCESS != s32Ret) {
-            RK_LOGE("RK_MPI_RGN_AttachToChn (%d) failed with %#x!", RgnHandle, s32Ret);
-            return RK_FAILURE;
-        }
-    }
-
-    RK_LOGI("Display region to chn success!");
-    usleep(5000);
-
-    /*********************************************
-     step 3: show bitmap
-    *********************************************/
-    RK_S64 s64ShowBmpStart = TEST_COMM_GetNowUs();
-    if (pstRgnCtx->srcFileBmpName) {
-        s32Ret = TEST_RGN_LoadBmp(pstRgnCtx->srcFileBmpName, &stBitmap,
-                                format_to_enPixelFmt(pstRgnCtx->u32BmpFormat));
-        if (RK_SUCCESS != s32Ret) {
-            RK_LOGE("Load bmp failed with %#x!", s32Ret);
-            return RK_FAILURE;
-        }
-    } else if (pstRgnCtx->srcFileOsdName) {
-        s32Ret = TEST_RGN_LOAD_MEM(pstRgnCtx->srcFileOsdName, &stBitmap, pstRgnCtx);
-        if (RK_SUCCESS != s32Ret) {
-            RK_LOGE("Load osd file failed with %#x!", s32Ret);
-            return RK_FAILURE;
-        }
-    }
-
-    for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
-        RgnHandle = i;
-
-        s32Ret = RK_MPI_RGN_SetBitMap(RgnHandle, &stBitmap);
-        if (s32Ret != RK_SUCCESS) {
-            RK_LOGE("RK_MPI_RGN_SetBitMap failed with %#x!", s32Ret);
-            return RK_FAILURE;
-        }
-    }
-
-    if (RK_NULL != stBitmap.pData) {
-        free(stBitmap.pData);
-        stBitmap.pData = NULL;
-    }
-    RK_S64 s64ShowBmpEnd = TEST_COMM_GetNowUs();
-
-    RK_LOGI("Handle:%d, space time %lld us, load bmp success!", RgnHandle, s64ShowBmpEnd - s64ShowBmpStart);
-    usleep(1000000);
-
-    /*********************************************
-     step 4: use update canvas interface
-    *********************************************/
-    s64ShowBmpStart = TEST_COMM_GetNowUs();
-    for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
-        RGN_CANVAS_INFO_S stCanvasInfo;
-        RgnHandle = i;
-
-        memset(&stCanvasInfo, 0, sizeof(RGN_CANVAS_INFO_S));
-
-        s32Ret = RK_MPI_RGN_GetCanvasInfo(RgnHandle, &stCanvasInfo);
-        if (s32Ret != RK_SUCCESS) {
-            RK_LOGE("RK_MPI_RGN_GetCanvasInfo failed with %#x!", s32Ret);
-            return RK_FAILURE;
-        }
-        memset(reinterpret_cast<void *>(stCanvasInfo.u64VirAddr), 0xff,
-                stCanvasInfo.u32VirWidth * 16 * (i + 1));
-        s32Ret = RK_MPI_RGN_UpdateCanvas(RgnHandle);
-        if (s32Ret != RK_SUCCESS) {
-            RK_LOGE("RK_MPI_RGN_UpdateCanvas failed with %#x!", s32Ret);
-            return RK_FAILURE;
-        }
-    }
-    s64ShowBmpEnd = TEST_COMM_GetNowUs();
-    RK_LOGI("Handle:%d, space time %lld us, update canvas success!", RgnHandle, s64ShowBmpEnd - s64ShowBmpStart);
-    usleep(1000000);
-
-    /*********************************************
-     step 5: change overlay regions' position
-    *********************************************/
-    RK_S64 s64ChgPosStart = TEST_COMM_GetNowUs();
-    RgnHandle = 0;
-
-    stPoint.s32X = 64;
-    stPoint.s32Y = 0;
-    s32Ret = TEST_RGN_ChangePosition(RgnHandle, pstMppChn, stPoint.s32X, stPoint.s32Y);
-    if (RK_SUCCESS != s32Ret) {
-        RK_LOGE("Change region(%d) position failed with %#x!", RgnHandle, s32Ret);
-        return RK_FAILURE;
-    }
-
-    RK_S64 s64ChgPosEnd = TEST_COMM_GetNowUs();
-
-    RK_LOGI("Handle:%d, space time %lld us, change point success,new point(x:%d,y:%d)!",
-        RgnHandle, s64ChgPosEnd - s64ChgPosStart, stPoint.s32X, stPoint.s32Y);
-    usleep(5000);
-
-    /*********************************************
-     step 6: show or hide overlay regions
-    *********************************************/
-    RgnHandle = 0;
-    bShow = RK_FALSE;
-
-    for (RK_S32 i = 0; i < 4; i++) {
-        s32Ret = TEST_RGN_ShowOrHide(RgnHandle, pstMppChn, bShow);
-        if (RK_SUCCESS != s32Ret) {
-            RK_LOGE("Region(%d) show failed with %#x!", RgnHandle, s32Ret);
-            return RK_FAILURE;
-        }
-        RK_LOGI("Handle:%d, %s osd success", RgnHandle, bShow ? "show" : "hide");
-
-        bShow = bShow ? RK_FALSE : RK_TRUE;
-
-        usleep(300000);
-    }
-
-    /*********************************************
-     step 7: Detach osd from chn
-    *********************************************/
-    for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
-        RgnHandle = i;
-        s32Ret = RK_MPI_RGN_DetachFromChn(RgnHandle, pstMppChn);
-        if (RK_SUCCESS != s32Ret) {
-            RK_LOGE("RK_MPI_RGN_DetachFrmChn (%d) failed with %#x!", RgnHandle, s32Ret);
-            return RK_FAILURE;
+                s32Ret = RK_MPI_RGN_SetAttr(RgnHandle, &stRgnAttr);
+                if (RK_SUCCESS != s32Ret) {
+                    RK_LOGE("RK_MPI_RGN_SetAttr (%d) failed with %#x!", RgnHandle, s32Ret);
+                    return RK_FAILURE;
+                }
+                RK_LOGI("handle:%d reset osd attr success", RgnHandle);
+            }
         }
 
-        RK_LOGI("Detach handle:%d from chn success", RgnHandle);
+        /*********************************************
+         step 2: display overlay regions to groups
+        *********************************************/
+        for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount && pstRgnCtx->bDettach; i++) {
+            RgnHandle = i;
+
+            memset(&stRgnChnAttr, 0, sizeof(stRgnChnAttr));
+            stRgnChnAttr.bShow = RK_TRUE;
+            stRgnChnAttr.enType = (RGN_TYPE_E)pstRgnCtx->s32Operation;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stPoint.s32X = pstRgnCtx->stRegion.s32X + 48 * i;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stPoint.s32Y = pstRgnCtx->stRegion.s32Y + 48 * i;
+            stRgnChnAttr.unChnAttr.stOverlayChn.u32BgAlpha = pstRgnCtx->u32BgAlpha;
+            stRgnChnAttr.unChnAttr.stOverlayChn.u32FgAlpha = pstRgnCtx->u32FgAlpha;
+            stRgnChnAttr.unChnAttr.stOverlayChn.u32Layer = i;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stQpInfo.bEnable = pstRgnCtx->bRgnQp;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stQpInfo.bForceIntra = RK_TRUE;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stQpInfo.bAbsQp = pstRgnCtx->bAbsQp;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stQpInfo.s32Qp = pstRgnCtx->s32Qp;
+            stRgnChnAttr.unChnAttr.stOverlayChn.u32ColorLUT[0] = pstRgnCtx->u32ColorLUT0;
+            stRgnChnAttr.unChnAttr.stOverlayChn.u32ColorLUT[1] = pstRgnCtx->u32ColorLUT1;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stInvertColor.bInvColEn = pstRgnCtx->bRgnInv;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stInvertColor.stInvColArea.u32Width = pstRgnCtx->u32InvWidth;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stInvertColor.stInvColArea.u32Height = pstRgnCtx->u32InvHeight;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stInvertColor.enChgMod = LESSTHAN_LUM_THRESH;
+            stRgnChnAttr.unChnAttr.stOverlayChn.stInvertColor.u32LumThresh = pstRgnCtx->u32LumThresh;
+            s32Ret = RK_MPI_RGN_AttachToChn(RgnHandle, pstMppChn, &stRgnChnAttr);
+            if (RK_SUCCESS != s32Ret) {
+                RK_LOGE("RK_MPI_RGN_AttachToChn (%d) failed with %#x!", RgnHandle, s32Ret);
+                return RK_FAILURE;
+            }
+        }
+
+        RK_LOGI("handle:%d attach to chn success!");
         usleep(5000);
+
+        /*********************************************
+         step 3: show bitmap
+        *********************************************/
+        if (format_to_enPixelFmt(pstRgnCtx->u32BmpFormat) != RK_FMT_8BPP) {
+            s64ShowBmpStart = TEST_COMM_GetNowUs();
+            if (pstRgnCtx->srcFileBmpName) {
+                s32Ret = TEST_RGN_LoadBmp(pstRgnCtx->srcFileBmpName, &stBitmap,
+                                        format_to_enPixelFmt(pstRgnCtx->u32BmpFormat));
+                if (RK_SUCCESS != s32Ret) {
+                    RK_LOGE("Load bmp failed with %#x!", s32Ret);
+                    return RK_FAILURE;
+                }
+            } else if (pstRgnCtx->srcFileOsdName) {
+                s32Ret = TEST_RGN_LOAD_MEM(pstRgnCtx->srcFileOsdName, &stBitmap, pstRgnCtx);
+                if (RK_SUCCESS != s32Ret) {
+                    RK_LOGE("Load osd file failed with %#x!", s32Ret);
+                    return RK_FAILURE;
+                }
+            } else {
+                RK_LOGI(" bmpFile and osdFile is null, use RK_MPI_RGN_UpdateCanvas to update canvas");
+                for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
+                    RGN_CANVAS_INFO_S stCanvasInfo = {0};
+                    RK_U32 pixSize = 0;
+                    RK_U32 shiftValue = 0;
+                    RgnHandle = i;
+                    TEST_RGN_GET_PIXFORMAT_INFO(format_to_enPixelFmt(pstRgnCtx->u32BmpFormat), &pixSize, &shiftValue);
+                    s32Ret = RK_MPI_RGN_GetCanvasInfo(RgnHandle, &stCanvasInfo);
+                    if (s32Ret != RK_SUCCESS) {
+                        RK_LOGE("RK_MPI_RGN_GetCanvasInfo failed with %#x!", s32Ret);
+                        return RK_FAILURE;
+                    }
+                    memset(reinterpret_cast<void *>(stCanvasInfo.u64VirAddr), 0xff,
+                            stCanvasInfo.u32VirWidth * stCanvasInfo.u32VirHeight * pixSize >> shiftValue);
+                    /* for argb8888 test
+                    for (RK_S32 i=0; i<stCanvasInfo.u32VirWidth * stCanvasInfo.u32VirHeight; i++) {
+                        ((RK_S32 *)stCanvasInfo.u64VirAddr)[i] = pstRgnCtx->u32BgAlpha | 0xff << 8 | 0x00 << 16 | 0x00 << 24;
+                    }
+                    */
+                    FILE *fp = NULL;
+                    if (pstRgnCtx->bSaveOsd)
+                        fp = fopen("/tmp/osd.bin", "wb");
+                    if (fp) {
+                        fwrite((void *)stCanvasInfo.u64VirAddr, 1,
+                                stCanvasInfo.u32VirWidth * stCanvasInfo.u32VirHeight * pixSize >> shiftValue, fp);
+                        fflush(fp);
+                        fclose(fp);
+                        fp = NULL;
+                    }
+                    s32Ret = RK_MPI_RGN_UpdateCanvas(RgnHandle);
+                    if (s32Ret != RK_SUCCESS) {
+                        RK_LOGE("RK_MPI_RGN_UpdateCanvas failed with %#x!", s32Ret);
+                        return RK_FAILURE;
+                    }
+                }
+            }
+            for (RK_S32 k = 0; k < pstRgnCtx->s32BitmapCount; k++) {
+                for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount && (pstRgnCtx->srcFileBmpName || \
+                    pstRgnCtx->srcFileOsdName); i++) {
+                    RgnHandle = i;
+
+                    s32Ret = RK_MPI_RGN_SetBitMap(RgnHandle, &stBitmap);
+                    if (s32Ret != RK_SUCCESS) {
+                        RK_LOGE("RK_MPI_RGN_SetBitMap failed with %#x!", s32Ret);
+                        return RK_FAILURE;
+                    }
+                }
+                RK_LOGI("use setbitmap to update canvas, time:%d", k);
+            }
+
+            if (RK_NULL != stBitmap.pData) {
+                free(stBitmap.pData);
+                stBitmap.pData = NULL;
+            }
+            s64ShowBmpEnd = TEST_COMM_GetNowUs();
+
+            RK_LOGI("Handle:%d, space time %lld us, load bmp success!", RgnHandle, s64ShowBmpEnd - s64ShowBmpStart);
+            usleep(500*1000);
+        }
+
+        /*********************************************
+         step 4: use update canvas interface
+        *********************************************/
+        s64ShowBmpStart = TEST_COMM_GetNowUs();
+        for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
+            RGN_CANVAS_INFO_S stCanvasInfo;
+            RK_U32 pixSize = 0;
+            RK_U32 shiftValue = 0;
+            RgnHandle = i;
+
+            memset(&stCanvasInfo, 0, sizeof(RGN_CANVAS_INFO_S));
+
+            s32Ret = RK_MPI_RGN_GetCanvasInfo(RgnHandle, &stCanvasInfo);
+            if (s32Ret != RK_SUCCESS) {
+                RK_LOGE("RK_MPI_RGN_GetCanvasInfo failed with %#x!", s32Ret);
+                return RK_FAILURE;
+            }
+
+            if (format_to_enPixelFmt(pstRgnCtx->u32BmpFormat) == RK_FMT_8BPP) {
+                memset(reinterpret_cast<void *>(stCanvasInfo.u64VirAddr),
+                    color_to_index(pstRgnCtx->u32Color),
+                    stCanvasInfo.u32VirWidth * stCanvasInfo.u32VirHeight);
+            } else if (format_to_enPixelFmt(pstRgnCtx->u32BmpFormat) == RK_FMT_2BPP ||
+                        format_to_enPixelFmt(pstRgnCtx->u32BmpFormat) == RK_FMT_1BPP) {
+                memset(reinterpret_cast<void *>(stCanvasInfo.u64VirAddr), 0x00,
+                        stCanvasInfo.u32VirWidth * stCanvasInfo.u32VirHeight >> 2);
+                pstRgnCtx->rect.s32X = pstRgnCtx->rect.s32X / 2 * 2;
+                pstRgnCtx->rect.s32Y = pstRgnCtx->rect.s32Y / 2 * 2;
+                pstRgnCtx->rect.u32Width = (pstRgnCtx->stRegion.u32Width + 3) / 4 * 4;
+                pstRgnCtx->rect.u32Height = (pstRgnCtx->stRegion.u32Height + 3) / 4 * 4;
+                TEST_RGN_GET_PIXFORMAT_INFO(format_to_enPixelFmt(pstRgnCtx->u32BmpFormat), &pixSize, &shiftValue);
+                draw_rect_2bpp_1bpp(reinterpret_cast<RK_U8 *>(stCanvasInfo.u64VirAddr),
+                                pstRgnCtx->stRegion.u32Width, pstRgnCtx->stRegion.u32Height,
+                                pstRgnCtx->rect.s32X, pstRgnCtx->rect.s32Y, pstRgnCtx->rect.u32Width,
+                                pstRgnCtx->rect.u32Height, pstRgnCtx->u32Pixel, shiftValue, pstRgnCtx->u32BmpFormat);
+
+            } else {
+                TEST_RGN_GET_PIXFORMAT_INFO(format_to_enPixelFmt(pstRgnCtx->u32BmpFormat), &pixSize, NULL);
+                memset(reinterpret_cast<void *>(stCanvasInfo.u64VirAddr), 0xff,
+                        stCanvasInfo.u32VirWidth * stCanvasInfo.u32VirHeight * pixSize);
+            }
+            s32Ret = RK_MPI_RGN_UpdateCanvas(RgnHandle);
+            if (s32Ret != RK_SUCCESS) {
+                RK_LOGE("RK_MPI_RGN_UpdateCanvas failed with %#x!", s32Ret);
+                return RK_FAILURE;
+            }
+        }
+        s64ShowBmpEnd = TEST_COMM_GetNowUs();
+        RK_LOGI("Handle:%d, space time %lld us, update canvas success!", RgnHandle, s64ShowBmpEnd - s64ShowBmpStart);
+        usleep(500*1000);
+
+        /*********************************************
+         step 5: change overlay regions' position
+        *********************************************/
+        RK_S64 s64ChgPosStart = TEST_COMM_GetNowUs();
+        for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
+            RgnHandle = i;
+
+            stPoint.s32X = 64;
+            stPoint.s32Y = i*48;
+            s32Ret = TEST_RGN_ChangePosition(RgnHandle, pstMppChn, stPoint.s32X, stPoint.s32Y);
+            if (RK_SUCCESS != s32Ret) {
+                RK_LOGE("Change region(%d) position failed with %#x!", RgnHandle, s32Ret);
+                return RK_FAILURE;
+            }
+        }
+        RK_S64 s64ChgPosEnd = TEST_COMM_GetNowUs();
+
+        RK_LOGI("Handle:%d, space time %lld us, change point success,new point(x:%d,y:%d)!",
+            RgnHandle, s64ChgPosEnd - s64ChgPosStart, stPoint.s32X, stPoint.s32Y);
+        usleep(500*1000);
+
+        /*********************************************
+         step 6: show or hide overlay regions
+        *********************************************/
+        for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
+            RgnHandle = i;
+            bShow = RK_FALSE;
+            for (RK_S32 i = 0; i < 4; i++) {
+                s32Ret = TEST_RGN_ShowOrHide(RgnHandle, pstMppChn, bShow);
+                if (RK_SUCCESS != s32Ret) {
+                    RK_LOGE("Region(%d) show failed with %#x!", RgnHandle, s32Ret);
+                    return RK_FAILURE;
+                }
+                RK_LOGI("Handle:%d, %s osd success", RgnHandle, bShow ? "show" : "hide");
+
+                bShow = bShow ? RK_FALSE : RK_TRUE;
+
+                usleep(300000);
+            }
+        }
+
+        /*********************************************
+         step 7: Detach osd from chn
+        *********************************************/
+        for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
+            RgnHandle = i;
+            s32Ret = RK_MPI_RGN_DetachFromChn(RgnHandle, pstMppChn);
+            if (RK_SUCCESS != s32Ret) {
+                RK_LOGE("RK_MPI_RGN_DetachFrmChn (%d) failed with %#x!", RgnHandle, s32Ret);
+                return RK_FAILURE;
+            }
+
+            RK_LOGI("Detach handle:%d from chn success", RgnHandle);
+            usleep(5000);
+        }
     }
 
     /*********************************************
@@ -516,7 +680,7 @@ RK_S32 test_rgn_cover_process(TEST_RGN_CTX_S *pstRgnCtx, MPP_CHN_S *pstMppChn) {
         coverHandle = i;
         s32Ret = TEST_RGN_ShowOrHide(coverHandle, pstMppChn, RK_FALSE);
     }
-    RK_LOGI("hide the cover and the overlay success");
+    RK_LOGI("hide the osd region success");
     usleep(500000);
 
     for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
@@ -528,7 +692,7 @@ RK_S32 test_rgn_cover_process(TEST_RGN_CTX_S *pstRgnCtx, MPP_CHN_S *pstMppChn) {
         }
     }
 
-    RK_LOGI("show the cover and the overlay success");
+    RK_LOGI("show the osd region success");
     usleep(500000);
 
 exit:
@@ -607,7 +771,7 @@ RK_S32 test_rgn_mosaic_process(TEST_RGN_CTX_S *pstRgnCtx, MPP_CHN_S *pstMppChn) 
             goto exit;
         }
     }
-    RK_LOGI("hide the cover and the overlay success");
+    RK_LOGI("hide the osd region success");
     usleep(500000);
 
     for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
@@ -619,7 +783,7 @@ RK_S32 test_rgn_mosaic_process(TEST_RGN_CTX_S *pstRgnCtx, MPP_CHN_S *pstMppChn) 
         }
     }
 
-    RK_LOGI("show the cover and the overlay success");
+    RK_LOGI("show the osd region success");
     usleep(500000);
 
 exit:
@@ -655,12 +819,12 @@ RK_S32 test_rgn_draw_line_process(TEST_RGN_CTX_S *pstRgnCtx, MPP_CHN_S *pstMppCh
 
         stChnAttr.bShow = RK_TRUE;
         stChnAttr.enType = LINE_RGN;
-        stChnAttr.unChnAttr.stLineChn.stStartPoint.s32X = 0;
+        stChnAttr.unChnAttr.stLineChn.stStartPoint.s32X = i*50;
         stChnAttr.unChnAttr.stLineChn.stStartPoint.s32Y = 0;
         stChnAttr.unChnAttr.stLineChn.stEndPoint.s32X = 512;
         stChnAttr.unChnAttr.stLineChn.stEndPoint.s32Y = 512;
-        stChnAttr.unChnAttr.stLineChn.u32Color = 0x00f800;
-        stChnAttr.unChnAttr.stLineChn.u32Thick = 10;
+        stChnAttr.unChnAttr.stLineChn.u32Color = 0xFF0000;
+        stChnAttr.unChnAttr.stLineChn.u32Thick = 5;
         s32Ret = RK_MPI_RGN_AttachToChn(Handle, pstMppChn, &stChnAttr);
         if (RK_SUCCESS != s32Ret) {
             RK_LOGE("failed with %#x!", s32Ret);
@@ -668,7 +832,7 @@ RK_S32 test_rgn_draw_line_process(TEST_RGN_CTX_S *pstRgnCtx, MPP_CHN_S *pstMppCh
         }
     }
 
-    RK_LOGI("create an cover region and attach it to chn0");
+    RK_LOGI("create an line region and attach it to chn0");
     usleep(1000000);
 
     for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
@@ -679,7 +843,7 @@ RK_S32 test_rgn_draw_line_process(TEST_RGN_CTX_S *pstRgnCtx, MPP_CHN_S *pstMppCh
             goto exit;
         }
     }
-    RK_LOGI("hide the cover and the overlay success");
+    RK_LOGI("hide the osd region success");
     usleep(500000);
 
     for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
@@ -691,8 +855,20 @@ RK_S32 test_rgn_draw_line_process(TEST_RGN_CTX_S *pstRgnCtx, MPP_CHN_S *pstMppCh
         }
     }
 
-    RK_LOGI("show the cover and the overlay success");
+    RK_LOGI("show the osd region success");
     usleep(500000);
+
+    for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
+        Handle = i;
+        s32Ret = TEST_RGN_ChangeColor(Handle, pstMppChn, 0x00ff00);
+        if (RK_SUCCESS != s32Ret) {
+            RK_LOGE("failed with %#x!", s32Ret);
+            goto exit;
+        }
+    }
+
+    usleep(500000);
+    RK_LOGI("change the line color to 0x00ff00 success");
 
 exit:
     for (RK_S32 i = 0; i < pstRgnCtx->s32RgnCount; i++) {
@@ -708,6 +884,7 @@ AttachCover_failed:
     return s32Ret;
 }
 
+#ifdef HAVE_VO
 static void *TEST_RGN_VoSendFrame(void *arg) {
     RK_S32 s32Ret = RK_SUCCESS;
     RK_S32 s32FrameCount = 0;
@@ -901,6 +1078,7 @@ static int TEST_RGN_DestroyVo(RK_U32 VoLayer, RK_U32 VoDev,
             VoDev, VoLayer, VoChn);
   return ret;
 }
+#endif
 
 RK_S32 unit_test_mpi_rgn_venc(TEST_RGN_CTX_S *pstRgnCtx) {
     RK_S32 s32Ret = RK_SUCCESS;
@@ -917,38 +1095,40 @@ RK_S32 unit_test_mpi_rgn_venc(TEST_RGN_CTX_S *pstRgnCtx) {
     stVencCtx.u32Width = pstRgnCtx->u32RawWidth;
     stVencCtx.u32Height = pstRgnCtx->u32RawHeight;
     stVencCtx.enPixFmt = RK_FMT_YUV420SP;
-    stVencCtx.enType = RK_VIDEO_ID_AVC;
+    stVencCtx.enType = (RK_CODEC_ID_E)pstRgnCtx->u32Codec;
     stVencCtx.VencChn = VencChn;
     stVencCtx.u32StreamBufCnt = 4;
     stVencCtx.pSrcFramePath = pstRgnCtx->srcFileRawName;
     stVencCtx.pSaveStreamPath = pstRgnCtx->dstSaveFileName;
+    stVencCtx.pSaveJpegPath = pstRgnCtx->saveJpegPath;
+    stVencCtx.s32SendFrameRate = 30; /* venc send framerate */
 
     s32Ret = TEST_VENC_Start(&stVencCtx);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
 
-    switch (pstRgnCtx->s32Operation) {
-      case OVERLAY_RGN:
-      case OVERLAY_EX_RGN: {
-        s32Ret = test_rgn_overlay_process(pstRgnCtx, &stMppChn);
-      } break;
-      case COVER_RGN: {
-        s32Ret = test_rgn_cover_process(pstRgnCtx, &stMppChn);
-      } break;
-      default:
-        RK_LOGE("unsupport operation %d.", pstRgnCtx->s32Operation);
-        s32Ret = RK_FAILURE;
+    for (RK_U32 i = 0; i < pstRgnCtx->u32Rgntime; i++) {
+        pstRgnCtx->stRegion.u32Width += 32 * i;
+        pstRgnCtx->stRegion.u32Height += 32 * i;
+        switch (pstRgnCtx->s32Operation) {
+        case OVERLAY_RGN:
+        case OVERLAY_EX_RGN: {
+            s32Ret = test_rgn_overlay_process(pstRgnCtx, &stMppChn);
+        } break;
+        case COVER_RGN: {
+            s32Ret = test_rgn_cover_process(pstRgnCtx, &stMppChn);
+        } break;
+        default:
+            RK_LOGE("unsupport operation %d.", pstRgnCtx->s32Operation);
+            s32Ret = RK_FAILURE;
+        }
+        RK_LOGI("Rgn run number of time: %d\n", i + 1);
     }
-    if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
-    }
-
     s32Ret = TEST_VENC_Stop(VencChn);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-
     return s32Ret;
 }
 
@@ -957,11 +1137,16 @@ RK_S32 unit_test_mpi_rgn_vpss(TEST_RGN_CTX_S *pstRgnCtx) {
     VPSS_GRP VpssGrp = 0;
     MPP_CHN_S stMppChn;
     VPSS_GRP_ATTR_S stGrpAttr;
-    VPSS_CHN_ATTR_S stChnAttr;
+    VPSS_CHN_ATTR_S stChnAttr[VPSS_MAX_CHN_NUM];
     TEST_VPSS_PROC_CTX_S stProcCtx;
 
     stMppChn.enModId = RK_ID_VPSS;
     stMppChn.s32DevId = VpssGrp;
+    if (pstRgnCtx->bIfAttachVpssGrp) {
+        stMppChn.s32ChnId = VPSS_MAX_CHN_NUM; // VPSS_MAX_CHN_NUM
+    } else {
+        stMppChn.s32ChnId = 0;
+    }
     stMppChn.s32ChnId = 0;
 
     memset(&stGrpAttr, 0, sizeof(VPSS_GRP_ATTR_S));
@@ -974,17 +1159,25 @@ RK_S32 unit_test_mpi_rgn_vpss(TEST_RGN_CTX_S *pstRgnCtx) {
     stGrpAttr.enCompressMode = COMPRESS_MODE_NONE;
     stGrpAttr.stFrameRate.s32SrcFrameRate = -1;
     stGrpAttr.stFrameRate.s32DstFrameRate = -1;
-    stChnAttr.enChnMode = VPSS_CHN_MODE_USER;
-    stChnAttr.enCompressMode = COMPRESS_MODE_NONE;
-    stChnAttr.enDynamicRange = DYNAMIC_RANGE_SDR8;
-    stChnAttr.enPixelFormat = (PIXEL_FORMAT_E)pstRgnCtx->u32RawFormat;
-    stChnAttr.stFrameRate.s32SrcFrameRate = -1;
-    stChnAttr.stFrameRate.s32DstFrameRate = -1;
-    stChnAttr.u32Width = pstRgnCtx->u32RawWidth;
-    stChnAttr.u32Height = pstRgnCtx->u32RawHeight;
-    stChnAttr.u32Depth = 8;
-    s32Ret = TEST_VPSS_Start(VpssGrp, 1, &stGrpAttr, &stChnAttr);
+    for (RK_S32 i = 0; i < pstRgnCtx->u32VpssChnNum; i++) {
+        stChnAttr[i].enChnMode = VPSS_CHN_MODE_USER;
+        stChnAttr[i].enCompressMode = COMPRESS_MODE_NONE;
+        stChnAttr[i].enDynamicRange = DYNAMIC_RANGE_SDR8;
+        stChnAttr[i].enPixelFormat = (PIXEL_FORMAT_E)pstRgnCtx->u32RawFormat;
+        stChnAttr[i].stFrameRate.s32SrcFrameRate = -1;
+        stChnAttr[i].stFrameRate.s32DstFrameRate = -1;
+        stChnAttr[i].u32Width = pstRgnCtx->u32RawWidth;
+        stChnAttr[i].u32Height = pstRgnCtx->u32RawHeight;
+        stChnAttr[i].u32Depth = 3;
+    }
+    s32Ret = TEST_VPSS_Start(VpssGrp, pstRgnCtx->u32VpssChnNum, &stGrpAttr, stChnAttr);
     if (s32Ret != RK_SUCCESS) {
+        return s32Ret;
+    }
+
+    s32Ret = RK_MPI_VPSS_SetVProcDev(VpssGrp, (VIDEO_PROC_DEV_TYPE_E)pstRgnCtx->u32DeviceType);
+    if (s32Ret != RK_SUCCESS) {
+        RK_LOGE("RK_MPI_VPSS_SetVProcDev(grp:%d) failed with %#x!", VpssGrp, s32Ret);
         return s32Ret;
     }
 
@@ -994,37 +1187,43 @@ RK_S32 unit_test_mpi_rgn_vpss(TEST_RGN_CTX_S *pstRgnCtx) {
     stProcCtx.u32RawHeight = pstRgnCtx->u32RawHeight;
     stProcCtx.u32RawPixelFmt = pstRgnCtx->u32RawFormat;
     stProcCtx.u32SendFrameRate = 30;
-    s32Ret = TEST_VPSS_StartProc(VpssGrp, 1, &stProcCtx);
+    s32Ret = TEST_VPSS_StartProc(VpssGrp, pstRgnCtx->u32VpssChnNum, &stProcCtx);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
 
-    switch (pstRgnCtx->s32Operation) {
-      case OVERLAY_RGN: {
-        s32Ret = test_rgn_overlay_process(pstRgnCtx, &stMppChn);
-      } break;
-      case COVER_RGN: {
-        s32Ret = test_rgn_cover_process(pstRgnCtx, &stMppChn);
-      } break;
-      case MOSAIC_RGN: {
-        s32Ret = test_rgn_mosaic_process(pstRgnCtx, &stMppChn);
-      } break;
-      case LINE_RGN: {
-        s32Ret = test_rgn_draw_line_process(pstRgnCtx, &stMppChn);
-      } break;
-      default:
-        RK_LOGE("unsupport operation %d.", pstRgnCtx->s32Operation);
-        s32Ret = RK_FAILURE;
-    }
-    if (s32Ret != RK_SUCCESS) {
-        return s32Ret;
+    for (RK_U32 i = 0; i < pstRgnCtx->u32Rgntime; i++) {
+        pstRgnCtx->stRegion.u32Width += 32 * i;
+        pstRgnCtx->stRegion.u32Height += 32 * i;
+        switch (pstRgnCtx->s32Operation) {
+        case OVERLAY_RGN:
+        case OVERLAY_EX_RGN: {
+            s32Ret = test_rgn_overlay_process(pstRgnCtx, &stMppChn);
+        } break;
+        case COVER_RGN: {
+            s32Ret = test_rgn_cover_process(pstRgnCtx, &stMppChn);
+        } break;
+        case MOSAIC_RGN: {
+            s32Ret = test_rgn_mosaic_process(pstRgnCtx, &stMppChn);
+        } break;
+        case LINE_RGN: {
+            s32Ret = test_rgn_draw_line_process(pstRgnCtx, &stMppChn);
+        } break;
+        default:
+            RK_LOGE("unsupport operation %d.", pstRgnCtx->s32Operation);
+            s32Ret = RK_FAILURE;
+        }
+        if (s32Ret != RK_SUCCESS) {
+            return s32Ret;
+        }
+        RK_LOGI("Rgn run number of time: %d\n", i + 1);
     }
 
     s32Ret = TEST_VPSS_StopProc(VpssGrp);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
-    s32Ret = TEST_VPSS_Stop(VpssGrp, 1);
+    s32Ret = TEST_VPSS_Stop(VpssGrp, pstRgnCtx->u32VpssChnNum);
     if (s32Ret != RK_SUCCESS) {
         return s32Ret;
     }
@@ -1032,6 +1231,71 @@ RK_S32 unit_test_mpi_rgn_vpss(TEST_RGN_CTX_S *pstRgnCtx) {
     return s32Ret;
 }
 
+#ifdef HAVE_API_MPI_VI
+RK_S32 unit_test_mpi_rgn_vi(TEST_RGN_CTX_S *pstRgnCtx) {
+    RK_S32 s32Ret = RK_SUCCESS;
+    MPP_CHN_S stMppChn;
+    COMMON_TEST_VI_CTX_S viCtx = {0};
+    viCtx.width = pstRgnCtx->u32RawWidth;
+    viCtx.height = pstRgnCtx->u32RawHeight;
+    viCtx.devId = 0;
+    viCtx.pipeId = 0;
+    viCtx.channelId = 0;
+    viCtx.saveFrameLoop = pstRgnCtx->s32LoopCount;
+    viCtx.enCompressMode = COMPRESS_MODE_NONE;
+    viCtx.stBindPipe.u32Num = 1;
+    viCtx.stBindPipe.PipeId[0] = viCtx.pipeId;
+    viCtx.stChnAttr.bMirror         = RK_FALSE;
+    viCtx.stChnAttr.bFlip           = RK_FALSE;
+    viCtx.stChnAttr.stSize.u32Width = viCtx.width;
+    viCtx.stChnAttr.stSize.u32Height = viCtx.height;
+    viCtx.stChnAttr.u32Depth = 1;
+    viCtx.stChnAttr.stIspOpt.u32BufCount = 3;
+    viCtx.stChnAttr.stIspOpt.enCaptureType = VI_V4L2_CAPTURE_TYPE_VIDEO_CAPTURE_MPLANE;
+    viCtx.stChnAttr.stIspOpt.enMemoryType = VI_V4L2_MEMORY_TYPE_DMABUF;
+    viCtx.stChnAttr.stIspOpt.stMaxSize.u32Width  = RK_MAX(viCtx.maxWidth, viCtx.width);
+    viCtx.stChnAttr.stIspOpt.stMaxSize.u32Height = RK_MAX(viCtx.maxHeight, viCtx.height);
+    viCtx.stChnAttr.enCompressMode = viCtx.enCompressMode;
+    if (pstRgnCtx->dstSaveFileName)
+        viCtx.viSaveFileName = pstRgnCtx->dstSaveFileName;
+
+    stMppChn.enModId = RK_ID_VI;
+    stMppChn.s32DevId = viCtx.pipeId;
+    stMppChn.s32ChnId = viCtx.channelId;
+
+    s32Ret = TEST_VI_Start(&viCtx);
+    if (s32Ret) {
+        RK_LOGE("TEST_VI_Start is failed");
+        return s32Ret;
+    }
+
+    for (RK_U32 i = 0; i < pstRgnCtx->u32Rgntime; i++) {
+        pstRgnCtx->stRegion.u32Width += 32 * i;
+        pstRgnCtx->stRegion.u32Height += 32 * i;
+        switch (pstRgnCtx->s32Operation) {
+        case OVERLAY_EX_RGN: {
+            s32Ret = test_rgn_overlay_process(pstRgnCtx, &stMppChn);
+        } break;
+        case COVER_RGN: {
+            s32Ret = test_rgn_cover_process(pstRgnCtx, &stMppChn);
+        } break;
+        default:
+            RK_LOGE("unsupport operation %d.", pstRgnCtx->s32Operation);
+            s32Ret = RK_FAILURE;
+        }
+        RK_LOGI("Rgn run number of time: %d\n", i + 1);
+    }
+    s32Ret = TEST_VI_Stop(&viCtx);
+    if (s32Ret) {
+        RK_LOGE("TEST_VI_Stop is failed");
+        return s32Ret;
+    }
+
+    return 0;
+}
+#endif
+
+#ifdef HAVE_VO
 RK_S32 unit_test_mpi_rgn_vo(TEST_RGN_CTX_S *pstRgnCtx) {
     RK_S32 s32Ret = RK_SUCCESS;
     RK_U32 VoLayer = 0, VoDev = 0, VoChn = 0;
@@ -1074,6 +1338,7 @@ RK_S32 unit_test_mpi_rgn_vo(TEST_RGN_CTX_S *pstRgnCtx) {
 
     return s32Ret;
 }
+#endif
 
 
 static void mpi_rgn_test_show_options(const TEST_RGN_CTX_S *ctx) {
@@ -1092,6 +1357,7 @@ static void mpi_rgn_test_show_options(const TEST_RGN_CTX_S *ctx) {
     RK_PRINT("rgn raw height            : %d\n", ctx->u32RawHeight);
     RK_PRINT("clut num                  : %d\n", ctx->u32ClutNum);
     RK_PRINT("mosaic blk                : %d\n", ctx->u32MosaicBlkType);
+    RK_PRINT("encode codec type         : %d\n", ctx->u32Codec);
 }
 
 static const char *const usages[] = {
@@ -1105,16 +1371,40 @@ int main(int argc, const char **argv) {
 
     memset(&stRgnCtx, 0, sizeof(TEST_RGN_CTX_S));
     stRgnCtx.s32Operation   = OVERLAY_RGN;
-    stRgnCtx.s32LoopCount   = 1;
+    stRgnCtx.s32LoopCount   = 10;
     stRgnCtx.s32RgnCount    = 1;
     stRgnCtx.u32BmpFormat   = 11; //RK_FMT_BGRA5551
     stRgnCtx.bRgnQp         = RK_FALSE;
     stRgnCtx.u32RawFormat   = RK_FMT_YUV420SP;
     stRgnCtx.u32AttachMod   = RK_ID_VENC;
+    stRgnCtx.u32VpssChnNum  = 1;
+    stRgnCtx.bIfAttachVpssGrp = RK_FALSE;
+    stRgnCtx.u32Codec       = RK_VIDEO_ID_AVC;
+    stRgnCtx.bRgnInv        = RK_FALSE;
+    stRgnCtx.u32ColorLUT0   = 0;
+    stRgnCtx.u32ColorLUT1   = 0xffffff;
+    stRgnCtx.u32LumThresh   = 100;
+    stRgnCtx.u32InvWidth    = 16;
+    stRgnCtx.u32InvHeight   = 16;
+    stRgnCtx.s32BitmapCount = 1;
+    stRgnCtx.s32CanvasCount = 1;
+    stRgnCtx.u32Rgntime     = 1;
+    stRgnCtx.bCreateRgn     = RK_TRUE;
+    stRgnCtx.bDettach       = RK_TRUE;
+    stRgnCtx.bCrossProc     = RK_FALSE;
+    stRgnCtx.u32BgAlpha     = 0;
+    stRgnCtx.u32FgAlpha     = 255;
+    stRgnCtx.bDrawRect      = RK_FALSE;
+    stRgnCtx.rect.s32X      = 0;
+    stRgnCtx.rect.s32Y      = 0;
+    stRgnCtx.rect.u32Width  = 128;
+    stRgnCtx.rect.u32Height = 128;
+    stRgnCtx.u32Pixel       = 4;
     stRgnCtx.u32CoverType   = AREA_RECT;
     stRgnCtx.u32MosaicBlkType   = 0;
     stRgnCtx.u32DeviceType   = VIDEO_PROC_DEV_RGA;
     stRgnCtx.vo_rotation    = 1;
+    stRgnCtx.bSaveOsd       = RK_FALSE;
 
     struct argparse_option options[] = {
         OPT_HELP(),
@@ -1139,8 +1429,16 @@ int main(int argc, const char **argv) {
                     "bmp width. default(0). <required>", NULL, 0, 0),
         OPT_INTEGER('h', "bmp_h", &(stRgnCtx.stRegion.u32Height),
                     "bmp height. default(0). <required>", NULL, 0, 0),
+        OPT_INTEGER('\0', "bmp_c", &(stRgnCtx.s32BitmapCount),
+                    "set bitmap count. default(1). <required>", NULL, 0, 0),
+        OPT_INTEGER('\0', "cav_c", &(stRgnCtx.s32CanvasCount),
+                    "update canvas count. default(1). <required>", NULL, 0, 0),
         OPT_INTEGER('q', "rgn_qp", &(stRgnCtx.bRgnQp),
                     "rgn roi qp. default(0). ", NULL, 0, 0),
+        OPT_INTEGER('\0', "bAbsQp", &(stRgnCtx.bAbsQp),
+                    "rgn Abs qp. default(0). ", NULL, 0, 0),
+        OPT_INTEGER('\0', "s32Qp", &(stRgnCtx.s32Qp),
+                    "rgn Qp number. default(0). ", NULL, 0, 0),
         OPT_INTEGER('W', "raw_w", &(stRgnCtx.u32RawWidth),
                     "raw width. default(0). <required>", NULL, 0, 0),
         OPT_INTEGER('H', "raw_h", &(stRgnCtx.u32RawHeight),
@@ -1152,11 +1450,55 @@ int main(int argc, const char **argv) {
         OPT_INTEGER('\0', "\0", &(stRgnCtx.u32BmpFormat),
                     "4: ARGB4444, 5: ABGR4444,6: BGRA4444,7: RGBA4444", NULL, 0, 0),
         OPT_INTEGER('\0', "\0", &(stRgnCtx.u32BmpFormat),
-                    "8: ARGB1555, 9: ABGR1555, 10: RGBA5551, 11: BGRA5551", NULL, 0, 0),
+                    "8: ARGB1555, 9: ABGR1555, 10: RGBA5551, 11: BGRA5551, 12: 8BPP, 13: 2BPP 14: 1BPP", NULL, 0, 0),
         OPT_INTEGER('\0', "clut_num", &(stRgnCtx.u32ClutNum),
                     "set color loop up table num. default(0). range[0, 255].", NULL, 0, 0),
+        OPT_INTEGER('\0', "canvas_num", &(stRgnCtx.u32CanvasNum),
+                    "canvas number. default(0).", NULL, 0, 0),
         OPT_INTEGER('\0', "mod", &(stRgnCtx.u32AttachMod),
-                    "attach module. default(4), 4: VENC, 6: VPSS, 9: VO"),
+                    "attach module. default(4), 4: VENC, 6: VPSS, 8: VI, 9: VO"),
+        OPT_INTEGER('\0', "vpss_chn_num", &(stRgnCtx.u32VpssChnNum),
+                    "enanle vpss chn num, default(1)."),
+        OPT_BOOLEAN('\0', "attach_to_grp", &(stRgnCtx.bIfAttachVpssGrp),
+                    "if attach to vpss grp, 1: yes, 0: no, dafault(0) it's attached to vpss chn 0"),
+        OPT_INTEGER('C', "codec", &(stRgnCtx.u32Codec),
+                    "venc encode codec(8:h264, 9:mjpeg, 12:h265, 15:jpeg, ...). default(8)", NULL, 0, 0),
+        OPT_INTEGER('\0', "BgAlpha", &(stRgnCtx.u32BgAlpha), "BgAlpha default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "FgAlpha", &(stRgnCtx.u32FgAlpha), "FgAlpha default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "LUT0", &(stRgnCtx.u32ColorLUT0),
+                    "set 2bpp 0 color. default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "LUT1", &(stRgnCtx.u32ColorLUT1),
+                    "set 2bpp 1 color default(0xffffff)", NULL, 0, 0),
+        OPT_INTEGER('\0', "rgn_inv", &(stRgnCtx.bRgnInv),
+                    "rgn invert color enable default(0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "inv_num", &(stRgnCtx.u32LumThresh),
+                    "rgn invert color thresh default(100)", NULL, 0, 0),
+        OPT_INTEGER('\0', "inv_width", &(stRgnCtx.u32InvWidth),
+                    "rgn width of cell inverse area. default(16), 16, 32, 64", NULL, 0, 0),
+        OPT_INTEGER('\0', "inv_height", &(stRgnCtx.u32InvHeight),
+                    "rgn height of cell inverse area. default(16), 16, 32, 64", NULL, 0, 0),
+        OPT_INTEGER('t', "rgn_time", &(stRgnCtx.u32Rgntime),
+                    "test rgn number of times. default(1)", NULL, 0, 0),
+        OPT_INTEGER('\0', "create_rgn", &(stRgnCtx.bCreateRgn),
+                    "create rgn default(1)", NULL, 0, 0),
+        OPT_INTEGER('\0', "dettach_rgn", &(stRgnCtx.bDettach),
+                    "dettach rgn from channel (1)", NULL, 0, 0),
+        OPT_INTEGER('\0', "cross_process", &(stRgnCtx.bCrossProc),
+                    "cross process (0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "reset_rgn", &(stRgnCtx.bResetRgn),
+                    "reset rgn (0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "DRAW_RECT", &(stRgnCtx.bDrawRect),
+                    "draw rect default (0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "RECT_X", &(stRgnCtx.rect.s32X),
+                    "rect x default (0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "RECT_Y", &(stRgnCtx.rect.s32Y),
+                    "rect y default (0)", NULL, 0, 0),
+        OPT_INTEGER('\0', "RECT_W", &(stRgnCtx.rect.u32Width),
+                    "rect width default (128)", NULL, 0, 0),
+        OPT_INTEGER('\0', "RECT_H", &(stRgnCtx.rect.u32Height),
+                    "rect height default (128)", NULL, 0, 0),
+        OPT_INTEGER('\0', "pixel", &(stRgnCtx.u32Pixel),
+                    "rect pixel default (4)", NULL, 0, 0),
         OPT_INTEGER('\0', "cover_type", &(stRgnCtx.u32CoverType),
                     "cover type. default(0), 0: rect, 1: quad"),
         OPT_INTEGER('\0', "mosaic blk type", &(stRgnCtx.u32MosaicBlkType),
@@ -1167,6 +1509,13 @@ int main(int argc, const char **argv) {
                     "vo rotation. default(1), 0: 0, 1: 90, 2, 180, 3,270"),
         OPT_INTEGER('0', "vo_dev", &(stRgnCtx.vo_dev), "vo devices. default(0)"),
         OPT_INTEGER('0', "vo_layer", &(stRgnCtx.vo_layer), "vo layer. default(0)"),
+        OPT_INTEGER('0', "color", &(stRgnCtx.u32Color),
+                    "8BPP format color. default(0), 0: white, 1: black, 2: red, 3: green, 4: blue"),
+        OPT_INTEGER('0', "save_frame", &(stRgnCtx.s32LoopCount), "only for vi. default(10)"),
+        OPT_INTEGER('\0', "save_osd", &(stRgnCtx.bSaveOsd),
+                    "save osd data, path:/tmp/osd.bin, default(0)", NULL, 0, 0),
+        OPT_STRING('\0', "save_jpeg_path", &(stRgnCtx.saveJpegPath),
+                    "save jpeg path, default: null", NULL, 0, 0),
         OPT_END(),
     };
 
@@ -1198,9 +1547,16 @@ int main(int argc, const char **argv) {
       case RK_ID_VPSS: {
         s32Ret = unit_test_mpi_rgn_vpss(&stRgnCtx);
       } break;
+#ifdef HAVE_API_MPI_VI
+      case RK_ID_VI: {
+        s32Ret = unit_test_mpi_rgn_vi(&stRgnCtx);
+      } break;
+#endif
+#ifdef HAVE_VO
       case RK_ID_VO: {
         s32Ret = unit_test_mpi_rgn_vo(&stRgnCtx);
       } break;
+#endif
       default:
       break;
     }

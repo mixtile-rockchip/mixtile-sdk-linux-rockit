@@ -13,12 +13,6 @@ if(RK3308)
 set (CHIP_RK3308 ON)
 endif()
 
-option(USE_ROCKIT_TGI  "enable rockit tgi" OFF)
-if (${USE_ROCKIT_TGI})
-    message("Build rockit tgi")
-    add_subdirectory(tgi)
-endif()
-
 option(USE_ROCKIT_MPI  "enable rockit mpi" ON)
 if (${USE_ROCKIT_MPI})
     message("Build rockit mpi")

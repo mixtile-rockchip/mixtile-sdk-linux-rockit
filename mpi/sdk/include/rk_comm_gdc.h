@@ -161,6 +161,7 @@ typedef enum rkGDC_CHN_MODE_E  {
     GDC_CHN_MODE_FEC,
     GDC_CHN_MODE_DIS,
     GDC_CHN_MODE_IDC,
+    GDC_CHN_MODE_ROT,
     GDC_CHN_MODE_BUTT
 } GDC_CHN_MODE_E;
 
@@ -262,6 +263,28 @@ typedef struct rkGDC_IDC_ATTR_S {
     GDC_IDC_MESH_S          stMesh;
 } GDC_IDC_ATTR_S;
 
+typedef enum rkGDC_ROT_DEV_TYPE {
+    GDC_ROT_DEV_TYPE_FEC = 0x0,
+    GDC_ROT_DEV_TYPE_GPU = 0x1,
+
+    GDC_ROT_DEV_TYPE_BUTT
+} GDC_ROT_DEV_TYPE;
+
+typedef enum rkGDC_ROT_VIEW_TYPE {
+    GDC_ROT_VIEW_TYPE_ALL = 0x0,
+    GDC_ROT_VIEW_TYPE_TYPICAL = 0x1,
+    GDC_ROT_VIEW_TYPE_INSIDE = 0x2,
+    GDC_ROT_VIEW_TYPE_MANUAL = 0x3,
+
+    GDC_ROT_VIEW_TYPE_BUTT
+} GDC_ROT_VIEW_TYPE;
+
+typedef struct rkGDC_ROT_ATTR_S {
+    GDC_ROT_DEV_TYPE    enDevType;
+    GDC_ROT_VIEW_TYPE   enViewType;
+    RK_FLOAT            fRotationAngle;
+} GDC_ROT_ATTR_S;
+
 typedef struct rkGDC_CHN_ATTR_S {
     RK_U32            u32MaxInQueue;
     RK_U32            u32MaxOutQueue;
@@ -277,6 +300,7 @@ typedef struct rkGDC_CHN_ATTR_S {
         GDC_EIS_ATTR_S  stEisAttr;
         GDC_DIS_ATTR_S  stDisAttr;
         GDC_IDC_ATTR_S  stIdcAttr;
+        GDC_ROT_ATTR_S  stRotAttr;
     };
     VIDEO_FORMAT_E    enDstVideoFormat;
 } GDC_CHN_ATTR_S;
@@ -348,11 +372,16 @@ typedef struct rkGDC_IDC_UPDATE_ATTR_S {
     GDC_IDC_MESH_S          stMesh;
 } GDC_IDC_UPDATE_ATTR_S;
 
+typedef struct rkGDC_ROT_UPDATE_ATTR_S {
+    RK_FLOAT                fRotationAngle;
+} GDC_ROT_UPDATE_ATTR_S;
+
 typedef struct rkGDC_UPDATE_ATTR_S {
     GDC_CHN_MODE_E  enMode;
     union {
         GDC_FEC_UPDATE_ATTR_S  stFecAttr;
         GDC_IDC_UPDATE_ATTR_S  stIdcAttr;
+        GDC_ROT_UPDATE_ATTR_S  stRotAttr;
     };
 } GDC_UPDATE_ATTR_S;
 
